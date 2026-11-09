@@ -2009,3 +2009,81 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     expect([...log.cwds.values()]).toEqual([dir, dir]);
   });
 });
+
+describe('task supervisor — finished lane change lands in source', () => {
+  // Hands back only the files this space changed; refuses when the source moved under the same file.
+  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  const RECIPE = {
+    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    conflict: `${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
+    contribute: `bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done`,
+    teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
+  };
+  const project = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'task-sup-land-'));
+    for (const f of ['a.txt', 'b.txt', 'shared.txt']) writeFileSync(join(dir, f), 'seed\n');
+    mkdirSync(join(dir, '.guide'), { recursive: true });
+    writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(RECIPE));
+    return dir;
+  };
+  /** Each worker writes its own line into `file` inside the cwd it was given, then finishes. */
+  const run = async (dir: string, work: { tag: string; file: string; text: string }[]) => {
+    const spawns = new Map<string, number>();
+    let live = 0;
+    let maxLive = 0;
+    const byTitle = new Map(work.map((w, i) => [`land ${i}`, w]));
+    for (const [i, w] of work.entries())
+      await insertTask(db, { title: `land ${i}`, summary: `land ${i}`, tags: [w.tag] }, NO_EMBED);
+    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+      const w = byTitle.get(String(task.title))!;
+      spawns.set(w.text, (spawns.get(w.text) ?? 0) + 1);
+      maxLive = Math.max(maxLive, ++live);
+      try {
+        await settle(300);
+        writeFileSync(join(cwd!, w.file), w.text);
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      } finally {
+        live--;
+      }
+    };
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, projectDir: dir, lanes: 2 });
+    sup.start();
+    await until(() => [...spawns.values()].reduce((a, b) => a + b, 0) >= work.length && sup.state() === TaskState.idle, 15_000);
+    await settle(300);
+    await sup.stop();
+    return { spawns, maxLive };
+  };
+
+  it('two concurrent lanes on disjoint changes both land in source', async () => {
+    const dir = project();
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n' },
+      { tag: 'area-b', file: 'b.txt', text: 'from B\n' },
+    ]);
+    const a = readFileSync(join(dir, 'a.txt'), 'utf8');
+    const b = readFileSync(join(dir, 'b.txt'), 'utf8');
+    const shared = readFileSync(join(dir, 'shared.txt'), 'utf8');
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.maxLive).toBe(2);
+    expect([a, b, shared]).toEqual(['from A\n', 'from B\n', 'seed\n']);
+    expect([...r.spawns.values()]).toEqual([1, 1]);
+  });
+
+  it('an overlapping pair lands one and requeues the other; source stays whole', async () => {
+    const dir = project();
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'shared.txt', text: 'from A\n' },
+      { tag: 'area-b', file: 'shared.txt', text: 'from B\n' },
+    ]);
+    const shared = readFileSync(join(dir, 'shared.txt'), 'utf8');
+    const others = [readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')];
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.maxLive).toBe(2);
+    // One ran once and landed; the other conflicted, went back to the queue and ran again on the fresh source.
+    expect([...r.spawns.values()].sort()).toEqual([1, 2]);
+    const rerun = [...r.spawns.entries()].find(([, n]) => n === 2)![0];
+    expect(shared).toBe(rerun);
+    expect(others).toEqual(['seed\n', 'seed\n']);
+  });
+});
