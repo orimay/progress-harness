@@ -74,6 +74,12 @@ describe('each criterion names where the product reaches it', () => {
     expect(await stateOf(db, task.id)).toBe('open');
   });
 
+  it('refuses a reachedFrom that names no file', async () => {
+    const r = await complete({ reachedFrom: 'createTaskSupervisor -> spawnInLane -> runLanes' });
+    expect(r.out).toContain('names no file');
+    expect(await stateOf(db, task.id)).toBe('open');
+  });
+
   it('accepts a product entry point with its call path', async () => {
     const r = await complete({ reachedFrom: 'src/extension/task-supervisor.ts:904 runLanes → weave() on every validated lane' });
     expect(r.out).not.toContain('"reachedFrom"');

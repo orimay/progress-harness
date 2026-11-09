@@ -87,6 +87,17 @@ describe('the validator accepts each criterion from the user seat', () => {
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
+  it('refuses a run that names a test file', async () => {
+    await complete({ acChecks: [entry(1)] });
+    const r = await complete({
+      acChecks: [entry(1, { checked: 'npx vitest run src/x.test.ts', accepted: ran.accepted, acceptedBy: 'run' })],
+      check: 'npx vitest run src/x.test.ts',
+      request: REQUEST,
+    });
+    expect(r.out).toContain('names a test file');
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
   it('refuses user acceptance with no answered confirm question', async () => {
     await complete({ acChecks: [entry(1)] });
     const r = await complete({

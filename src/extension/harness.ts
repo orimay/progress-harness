@@ -1122,7 +1122,7 @@ async function briefText(
           'You are the USER\'s MANUAL TESTER. Judge against what was ASKED — originating messages and parent ask on the start page — not only the criteria: criteria that shrank the ask = gap. ' +
             'Each criterion you answer (not one a validated subtask carries): exercise it from the user\'s seat and record "accepted":"<what you did → what you saw>" with "acceptedBy", best possible: ' +
             '"run" automated run against the RUNNING product; "spec" test that specifies the asked behaviour, mocks only at outer boundaries — only where this folder has tests (its recipes/tooling say); "looked" you saw it yourself; "user" user confirmed via a "confirmAcs" question. ' +
-            'Anything below "run" carries "acceptedWhyNot":"<why better was impossible>". ' +
+            'Anything below "run" carries "acceptedWhyNot":"<why better was impossible>". A test file is "spec", never "run". Project whose product is a command you can call (CLI, script, server) = run it yourself against throwaway state; "cannot launch from here" is no reason then. ' +
             'Verdict also carries "request":"<what was asked, in user\'s terms → what delivery does for it>". Parent: re-accept only what no validated subtask covers, plus that the subtasks add up to the whole ask.',
           // USER, 2026-10-14 (note dx069cc8): a worker's record may pass and still not prove its
           // criterion — a whole-suite run, a happy-path test. Passing is not enough; fit is judged.

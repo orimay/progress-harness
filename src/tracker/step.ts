@@ -2324,6 +2324,9 @@ function acceptanceProblem(entry: AcCheck, userConfirmed: boolean): string | und
   if (!entry.acceptedBy) return 'no "acceptedBy".';
   if (entry.acceptedBy !== AcceptedBy.run && (whyNot.length < 15 || vacuous(whyNot)))
     return `"acceptedBy": "${entry.acceptedBy}" needs "acceptedWhyNot" — why no automated run against the product was possible.`;
+  // 2026-11-10: a validator labelled a filtered test "run". A run drives the product, not a test file.
+  if (entry.acceptedBy === AcceptedBy.run && `${entry.checked ?? ''} ${accepted}`.match(PATH_TOKEN)?.some(p => TEST_PATH.test(p)))
+    return '"acceptedBy": "run" names a test file — that is "spec". A run drives the product itself (its command, page, screen, process); else say "spec" with "acceptedWhyNot".';
   if (entry.acceptedBy === AcceptedBy.user && !userConfirmed)
     return '"acceptedBy": "user" needs the user\'s answer to a question naming this criterion in "confirmAcs".';
   return undefined;
@@ -2349,6 +2352,8 @@ function wiringProblem(entry: AcCheck): string | undefined {
   if (reached !== '') {
     if (reached.length < 15 || vacuous(reached)) return `"reachedFrom": "${reached}" names no entry point. Add ${ask}`;
     const paths = reached.match(PATH_TOKEN) ?? [];
+    // 2026-11-10: function names alone ("a -> b -> c") cannot be opened and followed.
+    if (paths.length === 0) return `"reachedFrom": "${reached}" names no file — give file(:line) of the entry point so it can be opened and followed. ${ask}`;
     if (paths.length > 0 && paths.every(p => TEST_PATH.test(p)))
       return `"reachedFrom": "${reached}" names only tests — test calling code is not product calling it. Wire it in, then name the product caller. ${ask}`;
     return undefined;

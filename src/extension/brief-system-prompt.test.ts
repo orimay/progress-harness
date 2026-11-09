@@ -135,6 +135,7 @@ describe('a criterion about the product is proven in the running product', () =>
     expect(v.system).toContain("USER's MANUAL TESTER");
     expect(v.system).toContain('"acceptedBy"');
     expect(v.system).toContain('"request"');
+    expect(v.system).toContain('A test file is "spec", never "run"');
     const w = await spawn(claude, 'task', 'task:ddd444');
     expect(w.system).not.toContain("USER's MANUAL TESTER");
   });
