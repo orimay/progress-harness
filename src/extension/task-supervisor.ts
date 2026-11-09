@@ -87,6 +87,7 @@ import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 import { SERVER_ERROR_WAIT_MS } from './server-error.ts';
 import { laneCapacity } from '../engine/isolation-recipe.ts';
+import { recordSetupCost } from '../engine/parallel-guard.ts';
 import { type LaneTask, overlaps, runLanes } from '../engine/lane-pool.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
@@ -1012,7 +1013,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       if (started) return;
       started = true;
       stopped = false;
-      lanes = deps.projectDir ? laneCapacity(deps.projectDir, deps.lanes ?? 1).lanes : 1;
+      lanes = 1;
+      if (deps.projectDir) {
+        const cap = laneCapacity(deps.projectDir, deps.lanes ?? 1);
+        lanes = cap.lanes;
+        if (cap.failure === undefined && cap.setupCostMs !== undefined) recordSetupCost(deps.projectDir, cap.setupCostMs);
+      }
       setState(TaskState.idle, 'task supervisor started');
       attachAndSelect();
     },

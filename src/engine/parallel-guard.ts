@@ -17,6 +17,9 @@ export interface ParallelState {
   evidence?: string;
   impossible?: { reason: string; recipe: string; projectKey: string };
   history: { at: string; reason: string; recipe: IsolationRecipe }[];
+  /** Per-space setup cost from the last passing self-test. */
+  setupCostMs?: number;
+  setupCostAt?: string;
 }
 
 const recipeText = (dir: string): string => {
@@ -49,6 +52,11 @@ export function parallelStatus(dir: string, projectKey?: string): Omit<ParallelS
   const { impossible: _, ...rest } = s;
   const v = liveImpossible(dir, s, projectKey);
   return v === undefined ? rest : { ...rest, impossible: v };
+}
+
+/** Records per-space setup cost measured by a passing self-test. */
+export function recordSetupCost(dir: string, ms: number): void {
+  save(dir, { ...load(dir), setupCostMs: ms, setupCostAt: new Date().toISOString() });
 }
 
 /** Parallel off; files one repair task (none while one is open). */

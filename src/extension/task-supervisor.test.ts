@@ -1982,4 +1982,30 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     expect(log.maxLive).toBe(1);
     expect([...log.cwds.values()]).toEqual([dir, dir]);
   });
+
+  it('passing recipe: lanes open and setup cost is recorded in the project', async () => {
+    const dir = project(PASSING);
+    const log = await run(dir, [['area-a'], ['area-b']]);
+    const state = JSON.parse(readFileSync(join(dir, '.guide', 'parallel-state.json'), 'utf8'));
+    rmSync(dir, { recursive: true, force: true });
+    expect(log.maxLive).toBe(2);
+    expect(typeof state.setupCostMs).toBe('number');
+    expect(state.setupCostMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('failing recipe: exactly one lane, in the real tree', async () => {
+    const dir = project({ ...PASSING, setup: 'exit 3' });
+    const log = await run(dir, [['area-a'], ['area-b']]);
+    rmSync(dir, { recursive: true, force: true });
+    expect(log.maxLive).toBe(1);
+    expect([...log.cwds.values()]).toEqual([dir, dir]);
+  });
+
+  it('copy-only recipe fails self-test: exactly one lane', async () => {
+    const dir = project({ ...PASSING, contribute: 'cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"', conflict: 'true' });
+    const log = await run(dir, [['area-a'], ['area-b']]);
+    rmSync(dir, { recursive: true, force: true });
+    expect(log.maxLive).toBe(1);
+    expect([...log.cwds.values()]).toEqual([dir, dir]);
+  });
 });
