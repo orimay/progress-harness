@@ -52,7 +52,7 @@ export function loadRecipe(projectDir: string): IsolationRecipe | string {
   return rec as unknown as IsolationRecipe;
 }
 
-function run(cmd: string, space: string, source: string): { ok: boolean; out: string } {
+export function runStep(cmd: string, space: string, source: string): { ok: boolean; out: string } {
   const r = spawnSync('sh', ['-c', cmd], {
     env: { ...process.env, GUIDE_SPACE: space, GUIDE_SOURCE: source },
     encoding: 'utf8',
@@ -75,12 +75,12 @@ export function selfTest(recipe: IsolationRecipe): { ok: true; setupCostMs: numb
   const b = join(root, 'space-b');
   const file = 'probe.txt';
   try {
-    run(`mkdir -p "$GUIDE_SOURCE"`, '', source);
+    runStep(`mkdir -p "$GUIDE_SOURCE"`, '', source);
     writeFileSync(join(source, file), 'base\n');
     const costs: number[] = [];
     for (const space of [a, b]) {
       const t0 = performance.now();
-      const r = run(recipe.setup, space, source);
+      const r = runStep(recipe.setup, space, source);
       costs.push(performance.now() - t0);
       if (!r.ok) return { ok: false, failure: `setup failed: ${r.out.trim()}` };
       if (read(join(space, file)) !== 'base\n') return { ok: false, failure: 'setup did not bring the source file into the space' };
@@ -88,16 +88,16 @@ export function selfTest(recipe: IsolationRecipe): { ok: true; setupCostMs: numb
     const setupCostMs = costs.reduce((s, c) => s + c, 0) / costs.length;
     writeFileSync(join(a, file), 'from a\n');
     writeFileSync(join(b, file), 'from b\n');
-    const ca = run(recipe.contribute, a, source);
+    const ca = runStep(recipe.contribute, a, source);
     if (!ca.ok) return { ok: false, setupCostMs, failure: `contribute failed on a clean change: ${ca.out.trim()}` };
     if (read(join(source, file)) !== 'from a\n') return { ok: false, setupCostMs, failure: 'contribute exited 0 but the change is not in the source' };
-    const cb = run(recipe.contribute, b, source);
+    const cb = runStep(recipe.contribute, b, source);
     if (cb.ok) return { ok: false, setupCostMs, failure: 'conflict not detected: overlapping contribute exited 0' };
     if (read(join(source, file)) !== 'from a\n') return { ok: false, setupCostMs, failure: 'conflicting contribute changed the source' };
-    const cf = run(recipe.conflict, b, source);
+    const cf = runStep(recipe.conflict, b, source);
     if (!cf.out.includes(file)) return { ok: false, setupCostMs, failure: `conflict step did not name ${file}: ${cf.out.trim()}` };
     for (const space of [a, b]) {
-      const t = run(recipe.teardown, space, source);
+      const t = runStep(recipe.teardown, space, source);
       if (!t.ok) return { ok: false, setupCostMs, failure: `teardown failed: ${t.out.trim()}` };
     }
     return { ok: true, setupCostMs };
