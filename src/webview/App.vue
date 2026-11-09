@@ -6,7 +6,7 @@
   import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
   import { acceptActivityHistory } from './activity-history';
   import { acceptMedia } from './attachment-media';
-  import { applyFrame, board, send } from './board-store';
+  import { applyFrame, board, folderSnapshot, send } from './board-store';
   import { boardReady, NOT_READ_TITLE, settingsReady } from './boot';
   import { acceptHostMessage, onIntentFailure, onLateSettle } from './bridge';
   import AllTasksTab from './components/AllTasksTab.vue';
@@ -56,11 +56,18 @@
    * The folder being switched to, named, while the host has not painted it yet — the click shows at
    * once as a loader over the folder being left, which stays dimmed and inert under it.
    */
-  const opening = computed(() => {
+  const openingRoot = computed(() => {
     const dir = busySubject('setTrackerRoot');
     const tabs = board.value.tabs ?? [];
     if (!dir || tabs.find(t => t.active)?.root === dir) return null;
-    return tabs.find(t => t.root === dir)?.name ?? dir.split('/').pop() ?? dir;
+    return dir;
+  });
+  const opening = computed(() => {
+    const dir = openingRoot.value;
+    if (!dir) return null;
+    // A folder already read paints at once, so nothing is left to wait for on screen.
+    if (folderSnapshot(dir)) return null;
+    return board.value.tabs?.find(t => t.root === dir)?.name ?? dir.split('/').pop() ?? dir;
   });
 
   /**
@@ -71,7 +78,13 @@
    */
   const snapshot = computed<BoardSnapshot>(() => {
     const b = board.value;
-    if (!opening.value) return b;
+    const dir = openingRoot.value;
+    if (!dir) return b;
+    // Clicked folder read before: its own latest read, under the tabs as they stand now
+    // (msg:jmwqqf6hm7q5jheai7pb), until the host paints it.
+    const cached = folderSnapshot(dir);
+    if (cached)
+      return { ...cached, tabs: (b.tabs ?? []).map(t => ({ ...t, active: t.root === dir })) };
     return {
       ...EMPTY_BOARD,
       trackerPending: true,

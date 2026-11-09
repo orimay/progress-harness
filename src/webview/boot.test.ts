@@ -33,7 +33,7 @@ describe('the board before it has read anything', () => {
     const app = read('App.vue');
     // The paint comes from the store now (server snapshot + in-flight optimistic ops); what it
     // starts from is still this one honest constant.
-    expect(app).toContain("import { applyFrame, board, send } from './board-store';");
+    expect(app).toContain("import { applyFrame, board, folderSnapshot, send } from './board-store';");
     expect(read('board-store.ts')).toContain('shallowRef<BoardSnapshot>(EMPTY_BOARD)');
     expect(app).toContain('boardReady.value = true;');
     // The webview must not call a normal cold open "stalled" (`shared/boot-budget.ts`).

@@ -33,8 +33,28 @@ export const board: ComputedRef<BoardSnapshot> = computed(() =>
 /** How many optimistic changes are on screen but not yet confirmed. */
 export const pendingOps: ComputedRef<number> = computed(() => ops.value.length);
 
+/**
+ * THE LAST READ OF EVERY FOLDER this window has shown, kept current by every frame (msg:jmwqqf6hm7q5jheai7pb):
+ * a switch back to a folder paints its own latest numbers at once, while the host reads it again.
+ * Only real reads land here — a still-reading or failed frame is not a folder's data.
+ */
+const byRoot = shallowRef<ReadonlyMap<string, BoardSnapshot>>(new Map());
+
+function remember(snapshot: BoardSnapshot): void {
+  if (!snapshot.root || snapshot.trackerPending || !snapshot.connected || snapshot.error) return;
+  const next = new Map(byRoot.value);
+  next.set(snapshot.root, snapshot);
+  byRoot.value = next;
+}
+
+/** The latest read of `root`, reactive; undefined until that folder has been read once. */
+export function folderSnapshot(root: string): BoardSnapshot | undefined {
+  return byRoot.value.get(root);
+}
+
 export function applySnapshot(snapshot: BoardSnapshot): void {
   server.value = snapshot;
+  remember(snapshot);
 }
 
 /** The version of the last frame folded in; 0 = no baseline, so no patch can be applied yet. */
@@ -56,6 +76,7 @@ let awaitingResync = false;
 export function applyFrame(frame: HostMessage): boolean {
   if (frame.type === 'snapshot') {
     server.value = frame.payload;
+    remember(frame.payload);
     lastVersion = frame.version ?? 0;
     awaitingResync = false;
     return true;
@@ -69,6 +90,7 @@ export function applyFrame(frame: HostMessage): boolean {
     return false;
   }
   server.value = applyDelta(server.value, frame.delta);
+  remember(server.value);
   lastVersion = frame.version;
   return true;
 }
@@ -76,6 +98,7 @@ export function applyFrame(frame: HostMessage): boolean {
 /** Test seam: back to a board that has heard nothing. */
 export function resetBoard(): void {
   server.value = EMPTY_BOARD;
+  byRoot.value = new Map();
   ops.value = [];
   resetInFlight();
   lastVersion = 0;
