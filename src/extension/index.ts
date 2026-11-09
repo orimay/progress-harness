@@ -344,6 +344,7 @@ import {
 } from './worker-registry.ts';
 import { loadHold, readLoad } from './load-gate.ts';
 import { recordedSession } from './worker-sessions.ts';
+import { TaskRuns, type TaskRun } from './task-runs.ts';
 import type { Surreal } from 'surrealdb';
 import { editRecipeByTrial, readAutoRevisions, readRecipes, revertRecipeTo, setRecipePin } from './recipes-intent.ts';
 
@@ -444,14 +445,8 @@ interface FolderSession {
   readonly laneReasons: { task?: string; triage?: string; validate?: string };
   /** Why a lane skipped its spawn, when a cap is the reason — see SESSION CAPS. */
   readonly limitSkip: { task?: string; triage?: string; validate?: string };
-  /** The pair the task lane's worker is on right now, and its task. */
-  taskRunning?: {
-    assignment: WorkerAssignment;
-    taskId: string;
-    /** A step ahead came back: the switch waits on this worker's next progress log — see
-     *  `preemptStandIn`. */
-    pendingSwitch?: boolean;
-  };
+  /** Every running task worker, keyed by its task: the pair it is on and the walk it started from. */
+  readonly taskRuns: TaskRuns;
   /**
    * EACH LANE'S CHAIN AS WALKED WHEN ITS LAST WORKER WAS SPAWNED — what that worker actually runs
    * (or ran) on. User report, 2026-09-25: "when i toggle profile, task lanes lie about what actually
@@ -1287,6 +1282,7 @@ function openSession(context: vscode.ExtensionContext, root: string): FolderSess
     laneReasons: {},
     limitSkip: {},
     runTraces: {},
+    taskRuns: new TaskRuns(),
     preempted: new Set(),
     exitStreak: new Map(),
     sameWayExits: new Map(),
@@ -2280,7 +2276,7 @@ function paintWorkerUpdate(s: FolderSession): NonNullable<HarnessContext['onUpda
   return upd => {
     // The worker is talking again (or gone): whatever the supervisor was weighing is over.
     if (upd.lane && upd.state !== 'starting') clearSupervision(s, upd.lane);
-    if (upd.lane === 'task' && upd.step) void switchAtProgressLog(s, upd.step);
+    if (upd.lane === 'task' && upd.step) void switchAtProgressLog(s, upd.step, upd.taskId);
     applyWorkerUpdate({ ...upd, root: s.root });
     // `working` is the same run as `starting` seen a moment later — one line per worker per
     // lifecycle step is a feed; two is noise.
@@ -2745,11 +2741,14 @@ let switchBackWake: null | ReturnType<typeof setTimeout> = null;
  * first ends on its own terms, and nothing is stopped.
  */
 async function preemptStandIn(s: FolderSession): Promise<void> {
-  const run = s.taskRunning;
-  if (!run || run.pendingSwitch) return;
+  await Promise.all(s.taskRuns.all().map(run => preemptRun(s, run)));
+}
+
+async function preemptRun(s: FolderSession, run: TaskRun): Promise<void> {
+  if (run.pendingSwitch) return;
   const to = await stepAheadOf(run);
   // Re-read after the await: the run may have ended, or another one started, meanwhile.
-  if (!to || s.taskRunning !== run || run.pendingSwitch) return;
+  if (!to || !s.taskRuns.isLive(run) || run.pendingSwitch) return;
   run.pendingSwitch = true;
   const line = `the task lane will switch from ${run.assignment.profile.name} (${run.assignment.model}) to ${to.profile.name} (${to.model}), which is ahead of it in the chain and has budget again — waiting on the running worker's next progress log, so its current chunk is not lost`;
   log(`session limit [task] ${line}`);
@@ -2757,7 +2756,7 @@ async function preemptStandIn(s: FolderSession): Promise<void> {
 }
 
 /** The chain step ahead of a running task worker that has budget again, if any. */
-async function stepAheadOf(run: NonNullable<FolderSession['taskRunning']>) {
+async function stepAheadOf(run: TaskRun) {
   const profiles = loadProfiles();
   return outrankingPick({
     role: 'task',
@@ -2776,13 +2775,15 @@ async function stepAheadOf(run: NonNullable<FolderSession['taskRunning']>) {
 async function switchAtProgressLog(
   s: FolderSession,
   step: NonNullable<WorkerUpdate['step']>,
+  taskId: string | undefined,
 ): Promise<void> {
-  const run = s.taskRunning;
+  const id = taskId ?? step.task;
+  const run = id === undefined ? undefined : s.taskRuns.get(id);
   if (!run?.pendingSwitch || step.page !== 'progress') return;
   if (step.exit !== undefined && step.exit !== '0') return;
   run.pendingSwitch = false;
   const to = await stepAheadOf(run);
-  if (s.taskRunning !== run) return;
+  if (!s.taskRuns.isLive(run)) return;
   const from = `${run.assignment.profile.name} (${run.assignment.model})`;
   if (!to) {
     const line = `the task lane keeps ${from}: the step ahead of it is out of budget again`;
@@ -4308,16 +4309,14 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
       if (!(await lookedAtAttachments(s, harness, runnable, task))) return TaskSpawn.skipped;
       // ONE worker, ONE task, awaited to completion: the supervisor spawns the next only after
       // this promise settles, which is what makes "one task worker at a time" true.
-      const running = { assignment: runnable, taskId };
-      s.runTraces.task = picked.trace;
-      s.taskRunning = running;
+      const running = s.taskRuns.start({ assignment: runnable, taskId }, picked.trace);
       const worked = await runWorker(harness, runnable, {
         role: 'task',
         taskId,
         resume: task.state === 'in_progress',
         ...(cwd !== undefined && cwd !== s.root && { cwd }),
       }).finally(() => {
-        if (s.taskRunning === running) s.taskRunning = undefined;
+        s.taskRuns.end(running);
         // The run is over, finished or killed: research it spawned has nobody left to read it.
         researchRuns.stopParent(taskId);
       });
@@ -6286,7 +6285,8 @@ function laneChainTraces(s: FolderSession): {
   for (const role of ALL_ROLES) {
     const steps = stepsFor(chains, role);
     if (!steps.length) continue;
-    const ran = working.has(role) ? traceStillRunning(s.runTraces[role]) : undefined;
+    const trace = role === 'task' ? s.taskRuns.latestTrace() : s.runTraces[role];
+    const ran = working.has(role) ? traceStillRunning(trace) : undefined;
     out[role] = ran ?? chainTrace({ role, steps, profiles, disabledProfiles });
   }
   return out;
@@ -6416,15 +6416,17 @@ const researchRuns = new ResearchRuns({
 
 /** Start every research record the task lane's live run has spawned and nobody is running yet. */
 async function tendResearch(s: FolderSession): Promise<void> {
-  const running = s.taskRunning;
-  if (!running) return;
+  await Promise.all(s.taskRuns.all().map(run => tendResearchOf(s, run)));
+}
+
+async function tendResearchOf(s: FolderSession, running: TaskRun): Promise<void> {
   try {
     const db = await connectToRoot(s);
     const [rows] = await db.query<[{ research?: ResearchRecord[] }[]]>('SELECT research FROM type::record($id)', {
       id: running.taskId,
     });
     for (const r of rows?.[0]?.research ?? []) {
-      if (r.state !== 'running' || s.taskRunning !== running) continue;
+      if (r.state !== 'running' || !s.taskRuns.isLive(running)) continue;
       const key = `${running.taskId}/${r.id}`;
       if (!researchRoots.has(key)) {
         researchRoots.set(key, { root: s.root, profile: running.assignment.profile, model: running.assignment.model });
