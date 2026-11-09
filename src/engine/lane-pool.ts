@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { laneCapacity, loadRecipe, runStep } from './isolation-recipe.ts';
+import { reportHandBackFailure } from './parallel-guard.ts';
 
 export interface LaneTask {
   id: string;
@@ -71,6 +72,8 @@ export interface LaneResult {
   reopened?: boolean;
   /** Linked to an open user question: waits on the answer; other lanes keep landing. */
   held?: boolean;
+  /** Hand-back broke without naming a conflict: parallel went off and a repair task was filed. */
+  handBackFailed?: boolean;
 }
 
 /** Order of lanes: task -> validate -> weave. Weave exists only with a passing recipe. */
@@ -100,6 +103,8 @@ export interface RunLanesOptions {
   reviewResolution?: (req: { tasks: LaneTask[]; space: string }) => Promise<ResolutionVerdict>;
   /** Where a verdict's `ask` is filed. */
   questions?: QuestionStore;
+  /** Files the repair task after a hand-back failure; returns its id. */
+  fileRepairTask?: (t: { summary: string; ask: string }) => string;
 }
 
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
@@ -203,10 +208,20 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
         let r = runStep(isolated.contribute, space, opts.projectDir);
         if (!r.ok && isolated.resolve && runStep(isolated.resolve, space, opts.projectDir).ok)
           r = runStep(isolated.contribute, space, opts.projectDir);
+        if (!r.ok && runStep(isolated.conflict, space, opts.projectDir).out.trim() === '') {
+          reportHandBackFailure(opts.projectDir, `Task ${task.id}: hand-back exited non-zero and no conflicting path was named.\n\n${r.out.trim()}`, opts.fileRepairTask);
+          emit('weave', task.id, 'end');
+          return Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined, broken: true });
+        }
         const woven = !r.ok && opts.weave && opts.reviewResolution ? weaveConflict(task, space) : undefined;
         emit('weave', task.id, 'end');
         return woven ?? Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined });
       });
+      if ('broken' in c) {
+        results.push({ ...verdict({ id: task.id, cwd: space }, approved), handBackFailed: true });
+        runStep(isolated.teardown, space, opts.projectDir);
+        return;
+      }
       if (c.resolution) {
         const result = verdict({ id: task.id, cwd: space }, approved);
         result.resolution = c.resolution;

@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parallelStatus } from './parallel-guard.ts';
 
 export const RECIPE_PATH = join('.guide', 'isolation-recipe.json');
 
@@ -110,6 +111,7 @@ export function selfTest(recipe: IsolationRecipe): { ok: true; setupCostMs: numb
 
 /** Lanes the project may run: `wanted` only with a recipe that passes self-test, else 1. */
 export function laneCapacity(projectDir: string, wanted: number): LaneCapacity {
+  if (!parallelStatus(projectDir).parallel) return { lanes: 1, failure: 'parallel off after a hand-back failure' };
   const recipe = loadRecipe(projectDir);
   if (typeof recipe === 'string') return { lanes: 1, failure: recipe };
   const t = selfTest(recipe);

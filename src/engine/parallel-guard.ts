@@ -1,0 +1,101 @@
+/**
+ * Parallel guard: what happens after a hand-back (`contribute`) breaks for a reason that is not a
+ * conflict. Parallel goes off and one repair task is filed with the evidence. Repair either passes
+ * the recipe self-test (parallel back on) or ends in an impossible-verdict, which is shown and not
+ * retried until the recipe or the project (caller's key) changes. Recipe edits must pass self-test;
+ * an applied one keeps its reason in history. State lives at `STATE_PATH`.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { type IsolationRecipe, RECIPE_PATH, selfTest } from './isolation-recipe.ts';
+
+export const STATE_PATH = join('.guide', 'parallel-state.json');
+
+export interface ParallelState {
+  parallel: boolean;
+  repairTask?: string;
+  evidence?: string;
+  impossible?: { reason: string; recipe: string; projectKey: string };
+  history: { at: string; reason: string; recipe: IsolationRecipe }[];
+}
+
+const recipeText = (dir: string): string => {
+  const f = join(dir, RECIPE_PATH);
+  return existsSync(f) ? readFileSync(f, 'utf8') : '';
+};
+
+function load(dir: string): ParallelState {
+  const f = join(dir, STATE_PATH);
+  if (!existsSync(f)) return { parallel: true, history: [] };
+  return { history: [], ...JSON.parse(readFileSync(f, 'utf8')) };
+}
+
+function save(dir: string, s: ParallelState): void {
+  const f = join(dir, STATE_PATH);
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, JSON.stringify(s, null, 2));
+}
+
+/** Verdict still holds only while recipe and project are what it was judged on. */
+function liveImpossible(dir: string, s: ParallelState, projectKey?: string): string | undefined {
+  const v = s.impossible;
+  if (!v || v.recipe !== recipeText(dir)) return undefined;
+  if (projectKey !== undefined && v.projectKey !== projectKey) return undefined;
+  return v.reason;
+}
+
+export function parallelStatus(dir: string, projectKey?: string): Omit<ParallelState, 'impossible'> & { impossible?: string } {
+  const s = load(dir);
+  const { impossible: _, ...rest } = s;
+  const v = liveImpossible(dir, s, projectKey);
+  return v === undefined ? rest : { ...rest, impossible: v };
+}
+
+/** Parallel off; files one repair task (none while one is open). */
+export function reportHandBackFailure(dir: string, evidence: string, fileTask?: (t: { summary: string; ask: string }) => string): void {
+  const s = load(dir);
+  s.parallel = false;
+  s.evidence = evidence;
+  if (!s.repairTask && fileTask)
+    s.repairTask = fileTask({
+      summary: 'Repair isolation recipe: hand-back failed, parallel is off',
+      ask: `A lane's hand-back failed without naming a conflict, so parallel lanes were switched off.\n\nEvidence:\n\n${evidence}\n\nMake the recipe self-test pass to switch parallel back on, or record why it cannot work here.`,
+    });
+  save(dir, s);
+}
+
+/** Runs self-test unless a live impossible-verdict holds. */
+export function tryRepair(dir: string, projectKey: string): { parallel: boolean; retried: boolean; impossible?: string; failure?: string } {
+  const s = load(dir);
+  const held = liveImpossible(dir, s, projectKey);
+  if (held !== undefined) return { parallel: s.parallel, retried: false, impossible: held };
+  let recipe: IsolationRecipe;
+  try {
+    recipe = JSON.parse(recipeText(dir));
+  } catch {
+    return { parallel: s.parallel, retried: true, failure: 'no readable recipe' };
+  }
+  const t = selfTest(recipe);
+  if (!t.ok) return { parallel: s.parallel, retried: true, failure: t.failure };
+  save(dir, { history: s.history, parallel: true });
+  return { parallel: true, retried: true };
+}
+
+export function recordImpossible(dir: string, reason: string, projectKey: string): void {
+  const s = load(dir);
+  s.impossible = { reason, recipe: recipeText(dir), projectKey };
+  save(dir, s);
+}
+
+/** Applies `recipe` only when its self-test passes; the reason goes into history. */
+export function editRecipe(dir: string, recipe: IsolationRecipe, reason: string): { ok: boolean; failure?: string } {
+  const t = selfTest(recipe);
+  if (!t.ok) return { ok: false, failure: t.failure };
+  const f = join(dir, RECIPE_PATH);
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, JSON.stringify(recipe));
+  const s = load(dir);
+  s.history.push({ at: new Date().toISOString(), reason, recipe });
+  save(dir, s);
+  return { ok: true };
+}
