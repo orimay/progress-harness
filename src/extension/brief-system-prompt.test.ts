@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -55,6 +55,7 @@ async function spawn(
   profile: Profile,
   role: 'task' | 'validate' | 'triage',
   taskId: string,
+  root: string = mkdtempSync(join(tmpdir(), 'ph-brief-root-')),
 ): Promise<{ argv: string[]; stdin: string; system?: string }> {
   const { dir, out } = recordingCli(profile.backend);
   process.env.PATH = `${dir}:${saved.PATH ?? ''}`;
@@ -67,7 +68,7 @@ async function spawn(
     assignments: {},
     guideCliBin: process.execPath, // must exist: `missingWorkerFiles` refuses to spawn otherwise
     nodeBin: process.execPath,
-    projectRoot: mkdtempSync(join(tmpdir(), 'ph-brief-root-')),
+    projectRoot: root,
   };
   await runWorker(ctx, { role, profile, model: 'm' }, { role, taskId });
   const seen = JSON.parse(readFileSync(out, 'utf8')) as { argv: string[]; stdin: string };
@@ -234,5 +235,52 @@ describe('the per-criterion proof rule', () => {
       expect(line).toContain('"exception"');
       expect(line).not.toMatch(new RegExp(`\\b(${[...KNOWN_TOOLS, 'npm'].join('|')})\\b`, 'i'));
     }
+  });
+});
+
+/** Recipe that passes self-test: per-space base snapshot, refuses contribute where source moved too. */
+const MERGING = {
+  setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+  contribute:
+    'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"',
+  conflict:
+    'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then echo "$f"; fi; done',
+  teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
+};
+
+function rootWith(recipe?: object, parallelOff = false): string {
+  const root = mkdtempSync(join(tmpdir(), 'ph-brief-root-'));
+  mkdirSync(join(root, '.guide'), { recursive: true });
+  if (recipe) writeFileSync(join(root, '.guide', 'isolation-recipe.json'), JSON.stringify(recipe));
+  if (parallelOff) writeFileSync(join(root, '.guide', 'parallel-state.json'), JSON.stringify({ parallel: false, history: [] }));
+  return root;
+}
+
+describe('parallel and weave blocks ride the task brief only while parallel is on', () => {
+  const blocks = (s?: string) => ({ parallel: /PARALLEL LANE:/.test(s ?? ''), weave: /WEAVE LANE:/.test(s ?? '') });
+
+  it('passing recipe: brief has both blocks', async () => {
+    const r = await spawn(claude, 'task', 'task:aaa111', rootWith(MERGING));
+    expect(blocks(r.system)).toEqual({ parallel: true, weave: true });
+  });
+
+  it('no recipe: brief has neither', async () => {
+    const r = await spawn(claude, 'task', 'task:aaa111', rootWith());
+    expect(blocks(r.system)).toEqual({ parallel: false, weave: false });
+  });
+
+  it('failing recipe: brief has neither', async () => {
+    const r = await spawn(claude, 'task', 'task:aaa111', rootWith({ ...MERGING, setup: 'exit 3' }));
+    expect(blocks(r.system)).toEqual({ parallel: false, weave: false });
+  });
+
+  it('passing recipe but parallel switched off: brief has neither', async () => {
+    const r = await spawn(claude, 'task', 'task:aaa111', rootWith(MERGING, true));
+    expect(blocks(r.system)).toEqual({ parallel: false, weave: false });
+  });
+
+  it('triage brief never has them', async () => {
+    const r = await spawn(claude, 'triage', 'task:aaa111', rootWith(MERGING));
+    expect(blocks((r.system ?? '') + r.stdin)).toEqual({ parallel: false, weave: false });
   });
 });

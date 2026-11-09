@@ -3,6 +3,7 @@ import type { EffortLevel, LaneRole, Profile, SpawnRecord, WorkerRole } from '..
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { BE_BRIEF_RULE } from './be-brief.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
+import { parallelBlocks } from '../engine/parallel-brief.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
 import { type HubAccount, servicesLine } from './mcp-hub.ts';
 import {
@@ -1204,6 +1205,7 @@ async function briefText(
             debugRule,
             waitRule,
             keepRule,
+            ...parallelBlocks(root),
             'Continue where log stops. NO restart, no re-read as fresh start. Return when task DONE, genuinely BLOCKED, or split into child tasks — never merely after writing down what you would do next.',
             decideRule,
             'Never ask user directly.',
@@ -1224,6 +1226,7 @@ async function briefText(
             debugRule,
             waitRule,
             keepRule,
+            ...(role === 'task' ? parallelBlocks(root) : []),
             'Do ONE unit of work, return when done or blocked.',
             decideRule,
             'Never ask user directly.',

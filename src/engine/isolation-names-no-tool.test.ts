@@ -10,9 +10,9 @@ import { describe, expect, it } from 'vitest';
 const SRC = join(__dirname, '..');
 const TOOL = /\b(jj|git|hg|svn|fossil|rsync|cp|ditto|tar|ln|worktree|clonefile|reflink)\b/;
 /** Whole files that are the feature. */
-const FEATURE = ['engine/isolation-recipe.ts', 'engine/lane-pool.ts'];
+const FEATURE = ['engine/isolation-recipe.ts', 'engine/lane-pool.ts', 'engine/parallel-guard.ts', 'engine/parallel-brief.ts'];
 /** Lines anywhere else that talk about the feature (prompts, docs strings). */
-const MENTION = /isolation[ -]recipe|GUIDE_SPACE|GUIDE_SOURCE|recipe space/i;
+const MENTION = /weav|parallel lane|isolation[ -]recipe|GUIDE_SPACE|GUIDE_SOURCE|recipe space/i;
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -49,5 +49,11 @@ describe('lane isolation names no real tool', () => {
 
   it('ignores tool names in lines unrelated to the feature', () => {
     expect(toolHits("'commit with jj'", false)).toEqual([]);
+  });
+});
+
+describe('weave and parallel brief are under the guard', () => {
+  it('catches a tool name in a prompt line about the weave', () => {
+    expect(toolHits("'weaver settles it with git rebase'", false)).toHaveLength(1);
   });
 });
