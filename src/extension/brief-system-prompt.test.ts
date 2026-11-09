@@ -110,6 +110,17 @@ describe('a claude worker gets the standing rules as its system prompt', () => {
   });
 });
 
+describe('a criterion about the product is proven in the running product', () => {
+  // USER RULING, 2026-11-09 (rkmwkz7xpw7vee67lfv5): a model reachable only from its tests passed.
+  it('both the task worker and the validator are told so', async () => {
+    for (const role of ['task', 'validate'] as const) {
+      const w = await spawn(claude, role, 'task:ddd444');
+      expect(w.system).toContain('WIRED, NOT MODELLED');
+      expect(w.system).toContain('New code reachable only from its own tests = not done');
+    }
+  });
+});
+
 describe('an opencode worker, which has no system prompt flag', () => {
   it('reads the task and the standing rules on stdin, marker first', async () => {
     const o = await spawn(opencode, 'task', 'task:ddd444');

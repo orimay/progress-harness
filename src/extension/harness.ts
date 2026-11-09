@@ -851,6 +851,16 @@ async function briefText(
    * this" is a legal, cheap end to a run; a pass nobody saw is re-run by the validator, fails, and
    * comes back as a rejection recorded against this worker's own log.
    */
+  /**
+   * USER RULING, 2026-11-09 (rkmwkz7xpw7vee67lfv5): nine children built an in-memory model of the
+   * weave lane with unit tests; nothing in the running product imported it, and the validator
+   * approved on those tests passing. A criterion about what the product DOES is met only by the
+   * product doing it, so the proof has to start where a user or the product itself starts.
+   */
+  const wiredRule =
+    'WIRED, NOT MODELLED. Criterion about what product DOES (a lane, a page, a screen, a stored record, a spawned process) is met only when the RUNNING product does it. ' +
+    'New code reachable only from its own tests = not done, however green they are. Proof starts at a real entry point (the command, page, screen or process a user or the product runs) and shows the effect, not a model of it. ' +
+    'Name in evidence where the new code is called from in the product.';
   const acHonestyRule =
     'CLAIM ONLY WHAT YOU SAW. Validator and human read each acChecks entry. ' +
     '"checked" = command you RAN or file+lines you READ, repeatable exactly; ' +
@@ -1147,6 +1157,7 @@ async function briefText(
           // msg flxnk7bcrb63stgncy27: a validator wrote "lint not re-run by me", "CI gain unmeasured"
           // and approved. The user: the validator can judge the real result, so it does.
           'You validate the RESULT of the work itself and decide if work is GENUINELY done — not whether worker wrote it down. Grep of a file worker wrote is no proof. Your own entry saying "not re-run by me" or "unmeasured" = may NOT approve: run/measure it now, or reject. Busy machine is no excuse — measure with what you have.',
+          wiredRule,
           // msg 1iiri14g: a validator's own judgement-only entry is refused. Proof is a command in
           // its check, or the user's answer to a confirm question.
           // msg yd4roqgm: "read/grep = refused" sent every log line, file fact and bundle timestamp
@@ -1199,6 +1210,7 @@ async function briefText(
             'THEN do exactly what ▶ NEXT STEP line on work page says. Several steps = outline of this run.',
             progressRule,
             acHonestyRule,
+            wiredRule,
             criteriaRule,
             writingRule,
             rulesEditableRule,
@@ -1221,6 +1233,7 @@ async function briefText(
         : [
             progressRule,
             acHonestyRule,
+            wiredRule,
             criteriaRule,
             writingRule,
             rulesEditableRule,

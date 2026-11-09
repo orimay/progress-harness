@@ -10343,6 +10343,20 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
       premise_at: Date.now(),
       ...(files.length > task.files.length ? { files } : {}),
     });
+  // USER RULING, 2026-11-09 (rkmwkz7xpw7vee67lfv5): a widened scope written onto a finished task
+  // stayed "done", so it was never worked and nothing said so. New scope reopens it, with the same
+  // stale-evidence stamp `runState` writes; summary and tags are cosmetic and leave it finished.
+  const scopeChanged = fields.verify !== undefined || fields.title !== undefined || newAcs.length > 0;
+  const reopened = scopeChanged && (task.state === 'done' || task.state === 'validating');
+  if (reopened) {
+    await setTaskState(db, task.id, 'open');
+    const note = 'Reopened by revise — scope changed after completion; prior evidence is stale, re-verify via check.';
+    await updateTaskFields(db, task.id, {
+      dx_notes: task.dx_notes ? `${task.dx_notes}\n${note}` : note,
+      ac_checks: undefined,
+    });
+    await appendWorkLog(db, task.id, note);
+  }
   const touched = [
     ...changed.map(reviseFieldLabel),
     ...(newAcs.length > 0 || dropped.length > 0 ? ['acs'] : []),
@@ -10394,7 +10408,11 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
     console.log(
       '  Note: "title" is deprecated alias — what you replaced is task\'s BODY (its whole multi-paragraph text). Send "body" next time.',
     );
-  console.log(`State unchanged: ${task.state}.`);
+  console.log(
+    reopened
+      ? `State: ${task.state} → open — reopened, because its scope changed after it was finished; prior evidence is stale.`
+      : `State unchanged: ${task.state}.`,
+  );
   return 0;
 }
 
