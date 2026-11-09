@@ -900,8 +900,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    *  more than one lane — and reads what the worker did. */
   const spawnInLane = async (task: TaskRecord): Promise<TaskSpawn> => {
     if (!deps.projectDir) return deps.spawn(task);
-    let outcome: TaskSpawn = TaskSpawn.skipped;
-    await runLanes({
+    let outcome = TaskSpawn.skipped as TaskSpawn;
+    const [result] = await runLanes({
       projectDir: deps.projectDir,
       wanted: lanes,
       tasks: [areaOf(task)],
@@ -909,6 +909,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         outcome = await deps.spawn(task, cwd);
       },
     });
+    // Its change could not land even on a fresh source: the source is untouched, and the task goes
+    // back to the queue, uncounted, to run again on whatever the source holds by then.
+    if (result?.conflict !== undefined && outcome !== TaskSpawn.crashed && outcome !== TaskSpawn.serverDown)
+      return TaskSpawn.rerouted;
     return outcome;
   };
 

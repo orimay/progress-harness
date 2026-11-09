@@ -7,6 +7,7 @@
  *   teardown    remove the space
  *   contribute  apply the space's change onto the source; non-zero exit = it could not
  *   conflict    print the paths that kept `contribute` from landing
+ *   resolve     (optional) try to settle a conflict in the space; `contribute` is retried after
  *
  * The harness knows no tool: it only runs these commands and reads exit code and output. Before
  * any lane beyond the first is allowed, the recipe must pass `selfTest` on a scratch source.
@@ -24,6 +25,7 @@ export interface IsolationRecipe {
   teardown: string;
   contribute: string;
   conflict: string;
+  resolve?: string;
 }
 
 export interface LaneCapacity {

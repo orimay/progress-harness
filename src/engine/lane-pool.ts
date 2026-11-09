@@ -22,6 +22,8 @@ export interface LaneResult {
   cwd: string;
   /** Present when a space's change could not land on the source: the paths `conflict` printed. */
   conflict?: string;
+  /** Times the task was put back on the queue after its change could not land. */
+  requeued?: number;
 }
 
 export interface RunLanesOptions {
@@ -29,6 +31,8 @@ export interface RunLanesOptions {
   wanted: number;
   tasks: LaneTask[];
   spawn: (task: LaneTask, cwd: string) => Promise<void>;
+  /** Runs per task before a conflict is given up on and reported (default 2). */
+  maxAttempts?: number;
 }
 
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
@@ -43,6 +47,8 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   const queue = [...opts.tasks];
   const running = new Map<string, { task: LaneTask; done: Promise<void> }>();
   const results: LaneResult[] = [];
+  const maxAttempts = opts.maxAttempts ?? 2;
+  const attempts = new Map<string, number>();
 
   const runOne = async (task: LaneTask): Promise<void> => {
     if (!isolated) {
@@ -56,10 +62,19 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       const s = runStep(isolated.setup, space, opts.projectDir);
       if (!s.ok) throw new Error(`lane setup failed for ${task.id}: ${s.out.trim()}`);
       await opts.spawn(task, space);
-      const c = runStep(isolated.contribute, space, opts.projectDir);
-      const result: LaneResult = { id: task.id, cwd: space };
-      if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
-      results.push(result);
+      // A refused land leaves the source as it was; the task reruns from the source as it is now.
+      let c = runStep(isolated.contribute, space, opts.projectDir);
+      if (!c.ok && isolated.resolve && runStep(isolated.resolve, space, opts.projectDir).ok)
+        c = runStep(isolated.contribute, space, opts.projectDir);
+      const n = (attempts.get(task.id) ?? 0) + 1;
+      attempts.set(task.id, n);
+      if (!c.ok && n < maxAttempts) queue.unshift(task);
+      else {
+        const result: LaneResult = { id: task.id, cwd: space };
+        if (n > 1) result.requeued = n - 1;
+        if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
+        results.push(result);
+      }
       runStep(isolated.teardown, space, opts.projectDir);
     } finally {
       rmSync(root, { recursive: true, force: true });

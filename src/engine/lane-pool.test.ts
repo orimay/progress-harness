@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ useTestTimeout();
 const PASSING = {
   setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
   contribute:
-    'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"',
+    'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || cp "$f" "$GUIDE_SOURCE/$f"; done',
   conflict:
     'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then echo "$f"; fi; done',
   teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
@@ -100,5 +100,93 @@ describe('runLanes', () => {
     await runLanes({ projectDir: dir, wanted: 4, tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }], spawn });
     expect(log.maxLive).toBe(1);
     expect(log.cwds.get('b')).toBe(dir);
+  });
+});
+
+describe('runLanes contribute-back', () => {
+  /** Spawn that writes `content` to `file` in its space, after waiting so both lanes overlap. */
+  const writer = (edits: Record<string, [string, string]>, seen: Map<string, string[]>) =>
+    async (task: LaneTask, cwd: string): Promise<void> => {
+      const [file, content] = edits[task.id];
+      const before = existsSync(join(cwd, file)) ? readFileSync(join(cwd, file), 'utf8') : '';
+      seen.set(task.id, [...(seen.get(task.id) ?? []), before]);
+      await new Promise(r => setTimeout(r, 50));
+      writeFileSync(join(cwd, file), content);
+    };
+
+  it('two concurrent lanes on disjoint files both land in source', async () => {
+    const dir = project(PASSING);
+    writeFileSync(join(dir, 'a.txt'), 'a0\n');
+    writeFileSync(join(dir, 'b.txt'), 'b0\n');
+    const seen = new Map<string, string[]>();
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      spawn: writer({ a: ['a.txt', 'a1\n'], b: ['b.txt', 'b1\n'] }, seen),
+    });
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('a1\n');
+    expect(readFileSync(join(dir, 'b.txt'), 'utf8')).toBe('b1\n');
+    expect(res.map(r => r.conflict)).toEqual([undefined, undefined]);
+    expect(seen.get('a')).toHaveLength(1);
+    expect(seen.get('b')).toHaveLength(1);
+  });
+
+  it('overlapping pair: one lands, the other is requeued and reruns on the fresh source', async () => {
+    const dir = project(PASSING);
+    writeFileSync(join(dir, 'f.txt'), 'base\n');
+    const seen = new Map<string, string[]>();
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      spawn: writer({ a: ['f.txt', 'from a\n'], b: ['f.txt', 'from b\n'] }, seen),
+    });
+    const runs = [...seen.values()].map(v => v.length).sort();
+    expect(runs).toEqual([1, 2]);
+    const loser = seen.get('a')!.length === 2 ? 'a' : 'b';
+    const winner = loser === 'a' ? 'b' : 'a';
+    // Rerun started from the source holding the winner's change, untouched by the refused land.
+    expect(seen.get(loser)).toEqual(['base\n', `from ${winner}\n`]);
+    expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe(`from ${loser}\n`);
+    expect(res.find(r => r.id === loser)?.requeued).toBe(1);
+    expect(res.every(r => r.conflict === undefined)).toBe(true);
+  });
+
+  it('conflict that persists: source keeps the winner, result names the conflict', async () => {
+    const dir = project(PASSING);
+    writeFileSync(join(dir, 'f.txt'), 'base\n');
+    let n = 0;
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      maxAttempts: 1,
+      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      spawn: async (_t, cwd) => {
+        const mine = `run ${n++}\n`;
+        await new Promise(r => setTimeout(r, 50));
+        writeFileSync(join(cwd, 'f.txt'), mine);
+      },
+    });
+    const lost = res.filter(r => r.conflict !== undefined);
+    expect(lost).toHaveLength(1);
+    expect(lost[0].conflict).toContain('f.txt');
+    expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toMatch(/^run [01]\n$/);
+    expect(readdirSync(dir).sort()).toEqual(['.guide', 'f.txt', 'seed.txt']);
+  });
+
+  it('recipe resolve step runs on conflict; success lands without a rerun', async () => {
+    const dir = project({ ...PASSING, resolve: 'cp "$GUIDE_SOURCE/f.txt" "$GUIDE_SPACE.base/f.txt"' });
+    writeFileSync(join(dir, 'f.txt'), 'base\n');
+    const seen = new Map<string, string[]>();
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      spawn: writer({ a: ['f.txt', 'from a\n'], b: ['f.txt', 'from b\n'] }, seen),
+    });
+    expect([...seen.values()].map(v => v.length)).toEqual([1, 1]);
+    expect(res.every(r => r.conflict === undefined && !r.requeued)).toBe(true);
+    expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toMatch(/^from [ab]\n$/);
   });
 });
