@@ -628,6 +628,12 @@ export interface PersistedAcCheck {
   reachedFrom?: string;
   /** Instead of `reachedFrom`: why the criterion is not about what the product does. */
   noEntryPoint?: string;
+  /** Validator only: what it exercised from the user's seat and what it saw. */
+  accepted?: string;
+  /** Validator only: run | spec | looked | user (`AcceptedBy` in step.ts). */
+  acceptedBy?: 'run' | 'spec' | 'looked' | 'user';
+  /** Validator only, when not `run`: why a run was not possible. */
+  acceptedWhyNot?: string;
 }
 
 /**
@@ -1199,6 +1205,9 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_checks[*].exception ON task TYPE option<number>;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].reachedFrom ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].noEntryPoint ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].accepted ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].acceptedBy ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].acceptedWhyNot ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS research      ON task TYPE option<array<object>>; -- research records the task spawned (see TaskRecord.research)
   DEFINE FIELD IF NOT EXISTS research[*].id       ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS research[*].question ON task TYPE string;
@@ -1215,6 +1224,9 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS validated_acs[*].exception ON task TYPE option<number>;
   DEFINE FIELD IF NOT EXISTS validated_acs[*].reachedFrom ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS validated_acs[*].noEntryPoint ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].accepted ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].acceptedBy ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].acceptedWhyNot ON task TYPE option<string>;
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;

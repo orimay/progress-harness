@@ -411,7 +411,18 @@ interface AcCheck {
   /** Instead of `reachedFrom`: why this criterion is not about what the product does (wording,
    * docs, a removal, the tests themselves). */
   noEntryPoint?: string;
+  /** Validator verdict only: what the validator exercised from the user's seat and what it saw. */
+  accepted?: string;
+  /** Validator verdict only: how `accepted` was seen — a run against the product, a spec test, a
+   * look, or the user's answer. */
+  acceptedBy?: AcceptedBy;
+  /** Validator verdict only, when `acceptedBy` is not `run`: why a run was not possible. */
+  acceptedWhyNot?: string;
 }
+
+/** How a validator saw a criterion delivered, best first. */
+export const AcceptedBy = { run: 'run', spec: 'spec', looked: 'looked', user: 'user' } as const;
+export type AcceptedBy = (typeof AcceptedBy)[keyof typeof AcceptedBy];
 
 /**
  * One criterion a VALIDATE pass found UNMET, and what is still missing — the payload half of
@@ -582,6 +593,8 @@ interface StepState {
    * `reload: <what shows after Reload Window>` or `none: <why nothing user-visible changed>`.
    * See tracker/user-effect.ts. */
   userEffect?: string;
+  /** Validator verdict only: how the delivery fulfils the originating request, judged against it. */
+  request?: string;
   /** `complete` only, when `task.pending_review` is set (new AC/context arrived mid-progress —
    * see TaskRecord.pending_review): explicit confirmation the worker re-read the change and
    * reconciled against it. Required before `complete` will clear the flag and move to `done`. */
@@ -814,6 +827,9 @@ const $AcCheck = Type.Object({
   exception: Type.Optional(Type.Integer()),
   reachedFrom: Type.Optional(Type.String()),
   noEntryPoint: Type.Optional(Type.String()),
+  accepted: Type.Optional(Type.String()),
+  acceptedBy: Type.Optional(Type.Enum(AcceptedBy)),
+  acceptedWhyNot: Type.Optional(Type.String()),
 });
 // `gap` optional in the SCHEMA for the same reason as $AcCheck's fields — see `AcGapDraft`.
 /**
@@ -902,6 +918,7 @@ const StepSchema = Type.Object(
     acCoverage: Type.Optional(Type.Array($AcCoverage)),
     subtreeOwned: Type.Optional(Type.Boolean()),
     userEffect: Type.Optional(Type.String()),
+    request: Type.Optional(Type.String()),
     acknowledgeReview: Type.Optional(Type.Boolean()),
     at: Type.Optional(Type.String()),
     done: Type.Optional(Type.Boolean()),
@@ -1430,6 +1447,7 @@ const PAGE_FIELDS = {
     'subtreeOwned',
     'userEffect',
     'acknowledgeReview',
+    'request',
     'allMessages',
   ],
   'answer': ['task', 'question', 'answer'],
@@ -2286,6 +2304,29 @@ function wiringOf(e: Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'>): Pick<AcChec
     ...(e.reachedFrom?.trim() ? { reachedFrom: e.reachedFrom.trim() } : {}),
     ...(e.noEntryPoint?.trim() ? { noEntryPoint: e.noEntryPoint.trim() } : {}),
   };
+}
+
+/** The acceptance fields of an entry, only the ones set — for persisting beside checked/result. */
+function acceptanceOf(e: Pick<AcCheck, 'accepted' | 'acceptedBy' | 'acceptedWhyNot'>): Pick<AcCheck, 'accepted' | 'acceptedBy' | 'acceptedWhyNot'> {
+  return {
+    ...(e.accepted?.trim() ? { accepted: e.accepted.trim() } : {}),
+    ...(e.acceptedBy ? { acceptedBy: e.acceptedBy } : {}),
+    ...(e.acceptedWhyNot?.trim() ? { acceptedWhyNot: e.acceptedWhyNot.trim() } : {}),
+  };
+}
+
+/** Why a validator's entry is not an acceptance from the user's seat, or undefined if it is. */
+function acceptanceProblem(entry: AcCheck, userConfirmed: boolean): string | undefined {
+  const accepted = (entry.accepted ?? '').trim();
+  const whyNot = (entry.acceptedWhyNot ?? '').trim();
+  if (accepted.length < 20 || vacuous(accepted))
+    return accepted ? `"accepted": "${accepted}" says nothing about what was exercised and seen.` : 'no "accepted".';
+  if (!entry.acceptedBy) return 'no "acceptedBy".';
+  if (entry.acceptedBy !== AcceptedBy.run && (whyNot.length < 15 || vacuous(whyNot)))
+    return `"acceptedBy": "${entry.acceptedBy}" needs "acceptedWhyNot" — why no automated run against the product was possible.`;
+  if (entry.acceptedBy === AcceptedBy.user && !userConfirmed)
+    return '"acceptedBy": "user" needs the user\'s answer to a question naming this criterion in "confirmAcs".';
+  return undefined;
 }
 
 /** A path-like token: something with a slash or a file extension. */
@@ -7899,6 +7940,37 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const confirmedBy = new Map<number, TaskQuestion>();
   for (const q of task.questions ?? [])
     if (q.answer && !q.answer_retracted_to) for (const n of q.confirm_acs ?? []) confirmedBy.set(n, q);
+  // ─── A validator accepts like a manual tester ──────────────────────────────────────────────
+  // Task 5s0ww9zmqlx28trendby: verdicts passed code that never did what the user asked. Each
+  // criterion the validator answers itself says what it exercised from the user's seat and what it
+  // saw; anything short of a run says why; and the verdict says how the request is fulfilled.
+  // Criteria a validated subtask carries (coveredBy) or the tracker read are not re-accepted.
+  if (task.state === 'validating') {
+    for (const v of [...verified.values()].sort((a, b) => a.ac - b.ac)) {
+      if (trackerSeen.has(v.ac)) continue;
+      const problem = acceptanceProblem(v, confirmedBy.has(v.ac));
+      if (problem)
+        return promptError(
+          { ...acEcho, check: state.check },
+          `${sid}: criterion ${v.ac} is not accepted — ${problem}`,
+          `Act as the user's manual tester: exercise criterion ${v.ac} the way the user would, from the running product, and re-send its entry with ` +
+            '"accepted":"<what you did from the user seat → what you saw>","acceptedBy":"run|spec|looked|user" ' +
+            '(run = automated run against the running product, best; spec = a test that specifies the asked behaviour, mocks only at outer boundaries, only where this folder has tests; ' +
+            'looked = you looked at it; user = the user confirmed via a "confirmAcs" question) and, unless "run", "acceptedWhyNot":"<why a better kind was impossible>".',
+          '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
+        );
+    }
+    const request = (state.request ?? '').trim();
+    if (request.length < 40 || vacuous(request))
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: this verdict does not say how the delivery fulfils the request${request ? ` ("${request}" is too thin)` : ''}.`,
+        'Re-read the originating messages and the parent ask on the start page, then add ' +
+          '"request":"<what was asked, in the user\'s terms → what you saw the delivery do for it>". ' +
+          'Criteria that shrank the ask, or children that do not add up to it, are a gap: reject with "acGaps" instead.',
+        '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
+      );
+  }
   // Checkspace decides WHERE and HOW from the recipe store, as this folder sees it.
   useRecipes(await loadRecipes(db, stepProjectRoot()));
   let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
@@ -8218,6 +8290,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         ...(judgement.has(v.ac) ? { judgement: judgement.get(v.ac)! } : {}),
         ...(v.exception !== undefined ? { exception: v.exception } : {}),
         ...wiringOf(v),
+        ...acceptanceOf(v),
       })),
       ...[...coveredBy].map(([ac, sub]) => ({
         ac,
@@ -11943,19 +12016,20 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
         '{"help":"complete"} = per-AC verification.',
       );
     }
-    current.set(n, { ac: n, checked: c.checked, result: c.result, ...(c.exception !== undefined ? { exception: c.exception } : {}), ...wiringOf(c) });
+    current.set(n, { ac: n, checked: c.checked, result: c.result, ...(c.exception !== undefined ? { exception: c.exception } : {}), ...wiringOf(c), ...acceptanceOf(c) });
   }
   await updateTaskFields(db, task.id, {
     [field]:
       current.size === 0
         ? undefined
-        : [...current.values()].map(({ ac, checked, result, subtask, exception, reachedFrom, noEntryPoint }) => ({
+        : [...current.values()].map(({ ac, checked, result, subtask, exception, reachedFrom, noEntryPoint, ...rest }) => ({
             ac,
             checked: checked!,
             result: result!,
             ...(subtask ? { subtask } : {}),
             ...(exception !== undefined ? { exception } : {}),
             ...wiringOf({ reachedFrom, noEntryPoint }),
+            ...acceptanceOf(rest),
           })),
   });
   for (const c of checks) {
@@ -15958,6 +16032,13 @@ const HELP_TOPICS: Record<string, string> = {
     'process) → call path to the new code. Code only its own tests call is not done, so an\n' +
     'entry naming only test files is refused. Criterion not about what product does\n' +
     '(wording, docs, removal, the tests themselves)? "noEntryPoint":"<why>" instead.\n' +
+    'VALIDATOR ACCEPTS LIKE USER\'S MANUAL TESTER: each criterion it answers itself also\n' +
+    'carries "accepted":"<what it did from user seat → what it saw>" and "acceptedBy":\n' +
+    '"run" (automated, against running product — best), "spec" (test specifying asked\n' +
+    'behaviour, mocks only at outer boundaries, only where folder has tests), "looked", or\n' +
+    '"user" (answered "confirmAcs" question); below "run" add "acceptedWhyNot":"<why>".\n' +
+    'Verdict carries "request":"<what was asked → what delivery does for it>". Criteria a\n' +
+    'validated subtask carries are not re-accepted.\n' +
     'BRANCH task (one with subtasks) is asked only about criteria its subtasks do not\n' +
     'cover: page prints parent ACs and subtask ACs side by side, and YOU make\n' +
     'coverage call — "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each\n' +

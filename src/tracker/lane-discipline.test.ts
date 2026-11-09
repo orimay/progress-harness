@@ -189,17 +189,17 @@ describe('lane discipline for harness workers', () => {
     const complete = {
       page: 'complete',
       task: shortId(child.id),
-      evidence: 'did the piece and ran its check',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'did the piece and ran its check',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test' },
+        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
       ],
     };
     await step(db, complete);
     // A child still awaiting validation is NOT finished, so the parent stays behind it.
     expect((await readTask(db, child)).state).toBe('validating');
     expect(String((await nextLeaf(db))?.id)).not.toBe(String(task.id));
-    await step(db, { ...complete, evidence: 're-checked it myself against the artifact' });
+    await step(db, { ...complete, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-checked it myself against the artifact' });
     expect((await readTask(db, child)).state).toBe('done');
     // …and with the round finished it comes back to whoever is spawned next, to gather the result
     // and either file another round or finish.
@@ -256,17 +256,17 @@ describe('lane discipline for harness workers', () => {
     const complete = {
       page: 'complete',
       task: shortId(task.id),
-      evidence: 'built it and ran the check',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built it and ran the check',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test' },
+        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
       ],
     };
     const built = await step(db, complete);
     expect(built.out.join('\n')).toContain('Next in pool');
 
     process.env.HARNESS_WORKER = 'validate';
-    const validated = await step(db, { ...complete, evidence: 're-ran the check myself' });
+    const validated = await step(db, { ...complete, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the check myself' });
     expect(validated.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
     expect(validated.out.join('\n')).not.toContain('Next in pool');

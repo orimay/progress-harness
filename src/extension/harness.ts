@@ -1117,6 +1117,13 @@ async function briefText(
             'No second way to check criterion whose named command still passes — double work. ' +
             'Except wiring: OPEN the file+line each "reachedFrom" names and follow it to the new code. Path missing, or it reaches only a model/test helper = gap, reject. ' +
             '"result" not matching what command prints now = gap, most important one.',
+          // Task 5s0ww9zmqlx28trendby, 2026-11-09: verdicts passed code that never did what the user
+          // asked. The validator is the user's manual tester; the tracker refuses a verdict without it.
+          'You are the USER\'s MANUAL TESTER. Judge against what was ASKED — originating messages and parent ask on the start page — not only the criteria: criteria that shrank the ask = gap. ' +
+            'Each criterion you answer (not one a validated subtask carries): exercise it from the user\'s seat and record "accepted":"<what you did → what you saw>" with "acceptedBy", best possible: ' +
+            '"run" automated run against the RUNNING product; "spec" test that specifies the asked behaviour, mocks only at outer boundaries — only where this folder has tests (its recipes/tooling say); "looked" you saw it yourself; "user" user confirmed via a "confirmAcs" question. ' +
+            'Anything below "run" carries "acceptedWhyNot":"<why better was impossible>". ' +
+            'Verdict also carries "request":"<what was asked, in user\'s terms → what delivery does for it>". Parent: re-accept only what no validated subtask covers, plus that the subtasks add up to the whole ask.',
           // USER, 2026-10-14 (note dx069cc8): a worker's record may pass and still not prove its
           // criterion — a whole-suite run, a happy-path test. Passing is not enough; fit is judged.
           'Judge each worker record ENOUGH for its criterion: does named command test THAT criterion (its edge, its refusal), or just pass (whole suite, happy path)? Not enough = not proof, even when command passes. Never trust record unrun: no one knows it ran after last change.',
@@ -1144,7 +1151,7 @@ async function briefText(
           // for no "check", then for no per-criterion results — the brief never said either was
           // required, so each run learned it from the refusal.
           'Completion REQUIRES all three, else refused: "evidence" (prose), "check" (shell cmd, exit 0 = done; guide runs it), "acChecks" — ONE entry per criterion, own "checked" (what you ran/read) and own "result" (what came back; no two alike):\n' +
-            '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<entry point → call path>"}]}',
+            '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","request":"<asked → what delivery does for it>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<entry point → call path>","accepted":"<did from user seat → saw>","acceptedBy":"run"}]}',
           // Task upxvxm12, 2026-10-18: 13 of 15 opencode validator runs were refused on this rule
           // first, then retried and grepped the bundle to learn it.
           'Proof rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with `&&`. File read = `grep -q`/`sed -n` command in "check", not "read X:10-20".',

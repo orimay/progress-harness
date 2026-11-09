@@ -129,6 +129,15 @@ describe('a criterion about the product is proven in the running product', () =>
     const v = await spawn(claude, 'validate', 'task:ddd444');
     expect(v.system).toContain('OPEN the file+line each "reachedFrom" names');
   });
+
+  it('the validator is briefed as the user\'s manual tester, the worker is not', async () => {
+    const v = await spawn(claude, 'validate', 'task:ddd444');
+    expect(v.system).toContain("USER's MANUAL TESTER");
+    expect(v.system).toContain('"acceptedBy"');
+    expect(v.system).toContain('"request"');
+    const w = await spawn(claude, 'task', 'task:ddd444');
+    expect(w.system).not.toContain("USER's MANUAL TESTER");
+  });
 });
 
 describe('an opencode worker, which has no system prompt flag', () => {

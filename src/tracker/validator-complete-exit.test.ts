@@ -26,7 +26,7 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
   return { code, out: out.join('\n') };
 }
 
-const proven = (ac: number) => ({ ac, checked: CHECK, result: `exit 0 for criterion ${ac}`, reachedFrom: 'src/extension/index.ts activate → code under test' });
+const proven = (ac: number) => ({ ac, checked: CHECK, result: `exit 0 for criterion ${ac}`, reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' });
 
 describe('a validator verdict', () => {
   let db: Surreal;
@@ -43,7 +43,7 @@ describe('a validator verdict', () => {
       { embedding: ZERO_EMBEDDING },
     );
     sid = shortId(task.id);
-    const first = await step(db, { page: 'complete', task: sid, evidence: 'did it', check: CHECK, acChecks: [proven(1), proven(2)] });
+    const first = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'did it', check: CHECK, acChecks: [proven(1), proven(2)] });
     expect(first.code, first.out).toBe(0);
     process.env.HARNESS_WORKER = 'validate';
   });
@@ -57,13 +57,13 @@ describe('a validator verdict', () => {
   });
 
   it('that passes exits 0', async () => {
-    const { code, out } = await step(db, { page: 'complete', task: sid, evidence: 're-ran', check: CHECK, acChecks: [proven(1), proven(2)] });
+    const { code, out } = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran', check: CHECK, acChecks: [proven(1), proven(2)] });
     expect(out).toContain('task is DONE');
     expect(code).toBe(0);
   });
 
   it('that is refused still exits non-zero', async () => {
-    const { code, out } = await step(db, { page: 'complete', task: sid, evidence: 're-ran', check: CHECK, acChecks: [proven(1)] });
+    const { code, out } = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran', check: CHECK, acChecks: [proven(1)] });
     expect(out).not.toContain('task is DONE');
     expect(code).not.toBe(0);
   });
@@ -86,8 +86,8 @@ describe('a criterion the worker could only judge', () => {
     );
     sid = shortId(task.id);
     taskId = task.id;
-    const judged = { ac: 2, checked: 'looked at the label on screen', result: 'reads "Save"', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 };
-    const first = await step(db, { page: 'complete', task: sid, evidence: 'did it', check: CHECK, acChecks: [proven(1), judged] });
+    const judged = { ac: 2, checked: 'looked at the label on screen', result: 'reads "Save"', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 1 };
+    const first = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'did it', check: CHECK, acChecks: [proven(1), judged] });
     expect(first.code, first.out).toBe(0);
     process.env.HARNESS_WORKER = 'validate';
   });
@@ -121,8 +121,8 @@ describe('a criterion the worker could only judge', () => {
     process.env.HARNESS_WORKER = 'validate';
     expect((await step(db, { page: 'start', task: sid })).out).not.toContain('by judgement only');
     const verdict = await step(db, {
-      page: 'complete', task: sid, evidence: 're-ran', check: CHECK,
-      acChecks: [proven(1), { ac: 2, checked: 'user confirmed the label on screen', result: 'user answered: it reads Save', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran', check: CHECK,
+      acChecks: [proven(1), { ac: 2, checked: 'user confirmed the label on screen', result: 'user answered: it reads Save', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });
     expect(verdict.out).toContain('task is DONE');
     expect(verdict.code).toBe(0);

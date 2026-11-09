@@ -54,12 +54,13 @@ const complete = (sid: string, evidence: string): unknown => ({
   page: 'complete',
   task: sid,
   evidence,
+  request: 'the user asked for this change; ran the product and saw it do exactly that',
   check: 'node -e "process.exit(0)"',
   acChecks: [
     {
       ac: 1,
       checked: 'node -e "process.exit(0)"',
-      result: 'exit 0, the state round-tripped through the row', reachedFrom: 'src/extension/index.ts activate → code under test',
+      result: 'exit 0, the state round-tripped through the row', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run',
     },
   ],
 });

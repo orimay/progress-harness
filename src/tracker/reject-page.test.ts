@@ -238,6 +238,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
       page: 'complete',
       task: sid,
       evidence,
+      request: 'the user asked for this change; ran the product and saw it do exactly that',
       check: 'node -e "process.exit(0)"',
       // One distinct observation per criterion: the completion gate refuses a result text reused
       // across two of them (bulk attestation), which is exactly what it is there for.
@@ -245,7 +246,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
         ac: i + 1,
         checked: `node -e "process.exit(0)" # ${criterion}`,
         result: `exit 0 — ${criterion} holds, checked on its own`,
-        reachedFrom: 'src/extension/index.ts activate → code under test',
+        reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run',
       })),
     });
 

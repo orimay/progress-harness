@@ -44,8 +44,9 @@ const complete = (sid: string, evidence: string, result = 'exit 0, 12 passed'): 
   page: 'complete',
   task: sid,
   evidence,
+  request: 'the user asked for this change; ran the product and saw it do exactly that',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result, reachedFrom: 'src/extension/index.ts activate → code under test' }],
+  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result, reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
 });
 
 /** A task its worker has completed: it sits in `validating`, waiting on the validator's verdict. */
@@ -85,7 +86,10 @@ describe("a validator's verdict", () => {
       .replace('<what you verified>', 're-ran the check against the real artifact')
       .replace('<cmd>', 'node -e \\"process.exit(0)\\"')
       .replace('<cmd run / file+lines read>', 'node -e \\"process.exit(0)\\"')
-      .replace('<what it showed>', 'exit 0, nothing printed');
+      .replace('<what it showed>', 'exit 0, nothing printed')
+      .replace('<asked → what delivery does for it>', 'the user asked for this change; ran the product and saw it do exactly that')
+      .replace('<did from user seat → saw>', 'ran it from the product entry point and saw it work')
+      .replace('<entry point → call path>', 'src/extension/index.ts activate → code under test');
     const verdict = await step(db, JSON.parse(filled));
     expect(verdict.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
@@ -153,15 +157,15 @@ describe("a validator's verdict", () => {
         page: 'ac',
         task: sid,
         acChecks: [
-          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 },
-          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing builds', reachedFrom: 'src/extension/index.ts activate → code under test' },
+          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 1 },
+          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing builds', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
         ],
       });
       expect(recorded.code).toBe(0);
       const built = await step(db, {
         page: 'complete',
         task: sid,
-        evidence: 'built both',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built both',
         check: 'node -e "process.exit(0)"',
       });
       expect(built.code).toBe(0);
@@ -174,7 +178,7 @@ describe("a validator's verdict", () => {
       const verdict = await step(db, {
         page: 'complete',
         task: sid,
-        evidence: 're-ran the check',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the check',
         check: 'node -e "process.exit(0)"',
       });
       expect(verdict.code).not.toBe(0);
@@ -187,11 +191,11 @@ describe("a validator's verdict", () => {
       const verdict = await step(db, {
         page: 'complete',
         task: sid,
-        evidence: 're-ran both checks',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran both checks',
         check: 'node -e "process.exit(0)"',
         acChecks: [
-          { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, first thing runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
-          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+          { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, first thing runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
+          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
         ],
       });
       expect(verdict.code).toBe(0);
@@ -211,7 +215,7 @@ describe("a validator's verdict", () => {
       const again = await step(db, {
         page: 'complete',
         task: sid,
-        evidence: 'built both again',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built both again',
         check: 'node -e "process.exit(0)"',
       });
       expect(again.code).not.toBe(0);

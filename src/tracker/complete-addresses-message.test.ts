@@ -32,9 +32,9 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 const complete = (task: string) => ({
   page: 'complete',
   task,
-  evidence: 'done',
+  request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'done',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
 });
 
 describe('completing the last task of a message', () => {
