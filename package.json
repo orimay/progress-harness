@@ -178,6 +178,12 @@
           "markdownDescription": "Default profile for roles without an explicit binding.",
           "default": ""
         },
+        "progressHarness.taskLanes": {
+          "type": "number",
+          "minimum": 1,
+          "markdownDescription": "Task workers to run at once. More than one only when the project's isolation recipe passes its self-test; each worker then runs in its own recipe space.",
+          "default": 1
+        },
         "progressHarness.watchEnabled": {
           "type": "boolean",
           "markdownDescription": "Automatically run the gate + workers when the tracker has work, without pressing buttons.",

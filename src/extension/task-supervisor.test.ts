@@ -4,7 +4,7 @@
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
 import type { Surreal } from 'surrealdb';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -35,6 +35,7 @@ import {
   type SameWayStreaks,
 } from './same-way-exits.ts';
 import { slow } from '../test-scale.ts';
+import { RECIPE_PATH } from '../engine/isolation-recipe.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give: a
@@ -1906,5 +1907,79 @@ describe('task supervisor — a run the server failed is not an attempt', () => 
     expect(at).toHaveLength(3);
     expect(at[1] - at[0]).toBeGreaterThanOrEqual(500);
     await sup.stop();
+  });
+});
+
+describe('task supervisor — parallel lanes in recipe spaces', () => {
+  const PASSING = {
+    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    contribute:
+      'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"',
+    conflict:
+      'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then echo "$f"; fi; done',
+    teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
+  };
+  const project = (recipe?: unknown): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'task-sup-lanes-'));
+    if (recipe !== undefined) {
+      writeFileSync(join(dir, 'seed.txt'), 'seed\n');
+      mkdirSync(join(dir, '.guide'), { recursive: true });
+      writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe));
+    }
+    return dir;
+  };
+  const laneRecorder = () => {
+    let live = 0;
+    const log = { maxLive: 0, cwds: new Map<string, string>() };
+    const spawn = async (task: { id: unknown }, cwd?: string): Promise<TaskSpawn> => {
+      live++;
+      log.maxLive = Math.max(log.maxLive, live);
+      log.cwds.set(String(task.id), cwd ?? '');
+      try {
+        await settle(300);
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      } finally {
+        live--;
+      }
+    };
+    return { log, spawn };
+  };
+  const run = async (projectDir: string, tags: string[][]) => {
+    for (const [i, t] of tags.entries())
+      await insertTask(db, { title: `lane task ${i}`, summary: `l${i}`, tags: t }, NO_EMBED);
+    const rec = laneRecorder();
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: rec.spawn, projectDir, lanes: 2 });
+    sup.start();
+    await until(() => rec.log.cwds.size === tags.length && sup.state() === TaskState.idle, 10_000);
+    await sup.stop();
+    return rec.log;
+  };
+
+  it('two disjoint-tag tasks run at once, each in its own recipe space', async () => {
+    const dir = project(PASSING);
+    const log = await run(dir, [['area-a'], ['area-b']]);
+    rmSync(dir, { recursive: true, force: true });
+    expect(log.cwds.size).toBe(2);
+    expect(log.maxLive).toBe(2);
+    const cwds = [...log.cwds.values()];
+    expect(cwds.every(c => c !== dir && c.length > 0)).toBe(true);
+    expect(new Set(cwds).size).toBe(2);
+  });
+
+  it('two same-tag tasks run one after the other', async () => {
+    const dir = project(PASSING);
+    const log = await run(dir, [['area-a'], ['area-a', 'x']]);
+    rmSync(dir, { recursive: true, force: true });
+    expect(log.cwds.size).toBe(2);
+    expect(log.maxLive).toBe(1);
+  });
+
+  it('no recipe: one lane, in the real tree', async () => {
+    const dir = project();
+    const log = await run(dir, [['area-a'], ['area-b']]);
+    rmSync(dir, { recursive: true, force: true });
+    expect(log.maxLive).toBe(1);
+    expect([...log.cwds.values()]).toEqual([dir, dir]);
   });
 });

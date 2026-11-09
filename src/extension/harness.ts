@@ -379,6 +379,8 @@ interface RunWorkerOpts {
    * open task, worked from `start`.
    */
   resume?: boolean;
+  /** Directory the worker process starts in — a lane's recipe space. Unset = the project root. */
+  cwd?: string;
 }
 
 /**
@@ -458,6 +460,7 @@ export async function runWorker(
     guideCliBin: ctx.guideCliBin,
     nodeBin: ctx.nodeBin,
     projectRoot: ctx.projectRoot,
+    ...(opts.cwd !== undefined && { cwd: opts.cwd }),
     subject: taskId ?? messageId,
     agent: `worker-${role}`,
     idleMs,

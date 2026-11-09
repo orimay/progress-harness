@@ -86,6 +86,8 @@ import { justCloseNote } from '../tracker/dx-notes.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 import { SERVER_ERROR_WAIT_MS } from './server-error.ts';
+import { laneCapacity } from '../engine/isolation-recipe.ts';
+import { type LaneTask, overlaps, runLanes } from '../engine/lane-pool.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -171,7 +173,12 @@ export interface TaskSupervisorDeps {
   /** The shared tracker connection. Called on every (re)attach so a swapped runtime is picked up. */
   connect: () => Promise<Surreal>;
   /** Run ONE task worker on this ONE task, resolving when it (and any validate pass) has returned. */
-  spawn: (task: TaskRecord) => Promise<TaskSpawn>;
+  /** Runs one worker on `task`, started in `cwd` (a recipe space; unset = the project root). */
+  spawn: (task: TaskRecord, cwd?: string) => Promise<TaskSpawn>;
+  /** The project the lanes run in. Set = up to `lanes` workers at once, each in a recipe space, when its isolation recipe passes (`laneCapacity`). Unset = one worker, in the real tree. */
+  projectDir?: string;
+  /** Workers wanted at once; `laneCapacity` may grant fewer. Default 1. */
+  lanes?: number;
   /**
    * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
    * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
@@ -360,13 +367,22 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const serverErrorWait = deps.serverErrorWaitMs ?? SERVER_ERROR_WAIT_MS;
 
   /**
-   * The task a worker is running on RIGHT NOW, or null between dispatches. Set before `deps.spawn`
-   * and cleared after it returns — the subject `enforceClaim` checks on every live event.
+   * The tasks workers are running on RIGHT NOW, by id — at most `lanes` of them. Set before
+   * `deps.spawn` and cleared after it returns — the subjects `enforceClaim` checks on every live event.
    */
-  let inFlight: null | TaskRecord = null;
-  /** The task we have already signalled about, so a burst of live events signals once, not once per
-   *  event. Cleared with `inFlight`. */
-  let signalled: null | string = null;
+  const running = new Map<string, TaskRecord>();
+  /** Tasks we have already signalled about, so a burst of live events signals once, not once per
+   *  event. Cleared with `running`. */
+  const signalled = new Set<string>();
+  /** How many workers may run at once: `laneCapacity` of the project, read at `start`. One without
+   *  a `projectDir` or a passing isolation recipe. */
+  let lanes = 1;
+  /** A worker that could not start holds the lane until then (or `retry`), so its unclaim write does not spin it. */
+  let heldUntil = 0;
+  const areaOf = (t: TaskRecord): LaneTask => ({ id: String(t.id), tags: t.tags ?? [] });
+  /** A task already running, or one whose area overlaps a running one, is not dispatched now. */
+  const laneBusy = (t: TaskRecord): boolean =>
+    running.has(String(t.id)) || [...running.values()].some(r => overlaps(areaOf(t), areaOf(r)));
 
   /**
    * A WORKER ONLY RUNS WHILE ITS TASK IS `in_progress`. The moment the row leaves that state the
@@ -389,15 +405,16 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * event, which is the same rule the rest of this lane runs on (task e8psvvpneuj8kpyyx6bx).
    */
   const enforceClaim = async (db: Surreal): Promise<void> => {
-    const running = inFlight;
-    if (!running || signalled === String(running.id)) return;
-    const row = await getTask(db, running.id).catch(() => undefined);
-    const now = row?.state ?? 'gone';
-    // Re-checked after the read: a burst of live events runs this concurrently, and each call
-    // passed the guard above before any of them got here.
-    if (now === 'in_progress' || signalled === String(running.id)) return;
-    signalled = String(running.id);
-    deps.stopWorker?.(running, now);
+    for (const [id, task] of [...running]) {
+      if (signalled.has(id)) continue;
+      const row = await getTask(db, task.id).catch(() => undefined);
+      const now = row?.state ?? 'gone';
+      // Re-checked after the read: a burst of live events runs this concurrently, and each call
+      // passed the guard above before any of them got here.
+      if (now === 'in_progress' || signalled.has(id) || !running.has(id)) continue;
+      signalled.add(id);
+      deps.stopWorker?.(task, now);
+    }
     // AND NOTHING IS SAID ABOUT IT — user ruling, 2026-09-21: "the process must be killed instantly
     // and silently, with no logs — that is the natural behaviour for every task". This fires on
     // every task the lane finishes, so the earlier `finishing up on <id>` lane state was a line the
@@ -740,7 +757,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     }
     // A task still waiting on its dependencies is not work, whatever its state says: resumed, its
     // worker only finds it blocked and hands it back.
-    const resumable = (await withoutBlocked(db, rows)).filter(t => !atCap(t));
+    const resumable = (await withoutBlocked(db, rows)).filter(t => !laneBusy(t) && !atCap(t));
     const active = pickActiveTask(resumable);
     if (active && !hasOpenQuestion(active) && !deps.heldOut?.(String(active.id))) {
       const claim = liveWorkerOn(active);
@@ -753,7 +770,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     }
     // The cap is a SKIP in the walk, not a stop: an open capped task first in order would
     // otherwise hide every task behind it (msg:1zrw68x3krxof1bhk3ht, 103 waiting).
-    const leaf = await nextLeaf(db, atCap);
+    const leaf = await nextLeaf(db, t => laneBusy(t) || atCap(t));
     if (!leaf || deps.heldOut?.(String(leaf.id))) return null;
     // An OPEN task can carry a live worker too: a task set back to open by hand while its worker
     // winds down, and a hand-started `claude` is in no lane at all.
@@ -776,6 +793,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         await adopted.done.catch(() => undefined);
         continue;
       }
+      // Every lane taken: a worker ending calls `drain` again.
+      if (running.size >= lanes) return;
+      if (Date.now() < heldUntil) return;
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;
 
@@ -804,6 +824,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       servable = await pickServable(db);
       const next = servable;
       if (!next) {
+        // Other lanes still running: their end calls `drain` again, and the board keeps naming them.
+        if (running.size) return;
         // Nothing left to serve BECAUSE of a live worker, not because the pool is empty — `held`,
         // and named, so the board says which process and which task rather than "watching for work"
         // beside a task the Tasks tab shows in progress.
@@ -857,76 +879,113 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         waiting = null;
       }
 
-      setState(TaskState.working, `task worker on ${key}`);
-      // A spawn that THREW is not a spawn that declined: folding both into `skipped` made every
-      // crash read as "lane unconfigured?" on the board, an explanation for a cause that did not
-      // happen. Each holds, and each says which one it was.
       dispatched.add(key);
       dispatchTimes.set(key, [...(dispatchTimes.get(key) ?? []), Date.now()]);
       const claimed = await claimForDispatch(db, next);
       const childrenBefore = await countChildren(db, next);
-      let outcome: TaskSpawn;
-      inFlight = claimed;
-      signalled = null;
-      try {
-        outcome = await deps.spawn(next);
-      } catch (err) {
-        inFlight = null;
-        await unclaim(db, claimed, next);
-        const why = err instanceof Error ? err.message : String(err);
-        setState(TaskState.held, `the task worker for ${key} failed to start: ${why}`);
-        // Held, but not LATCHED — see the triage lane's twin.
-        lookAgainIn(UNATTENDED_HOLD_MS);
-        return;
-      }
-      inFlight = null;
-      if (stopped) return;
-      // Kept claimed: the stand-in picks the same task up as the in-progress one, first. The capped
-      // run got no turn, so it is not a dispatch: counted, it can put the task at the cap and hide
-      // it from the stand-in, leaving an `in_progress` claim nobody holds (msg:s1qauhbehh4hfueqvqco).
-      if (outcome === TaskSpawn.rerouted) {
-        dispatchTimes.get(key)?.pop();
-        continue;
-      }
-      // The server failed the run before it got a turn: no attempt was made, so none is counted.
-      if (outcome === TaskSpawn.crashed || outcome === TaskSpawn.serverDown) {
-        dispatchTimes.get(key)?.pop();
-        const wait = outcome === TaskSpawn.crashed ? serverErrorWait.retry : serverErrorWait.pause;
-        waiting = { crashed: true, key, until: Date.now() + wait };
-        continue;
-      }
-      // A run that filed a subtask handed work to a child; it is not a spin. Counted, a parent
-      // working through one child per run hits the cap and the lane idles beside it
-      // (msg:yvd20empoeq6fpe0h7ld).
-      if ((await countChildren(db, next)) > childrenBefore) dispatchTimes.get(key)?.pop();
-      if (outcome === TaskSpawn.skipped) {
-        await unclaim(db, claimed, next);
+      running.set(key, claimed);
+      signalled.delete(key);
+      setState(TaskState.working, `task worker on ${[...running.keys()].join(', ')}`);
+      // The worker runs beside this loop, so the next free lane is filled now; its end calls `drain`.
+      void runDispatched(db, next, claimed, childrenBefore).catch((err: unknown) => {
         setState(
           TaskState.held,
-          deps.skipReason?.() ??
-            `no task worker could be started for ${key} — the task lane has no profile bound (Profiles tab)`,
+          `the task lane stopped on an error: ${err instanceof Error ? err.message : String(err)}`,
         );
-        lookAgainIn(UNATTENDED_HOLD_MS);
-        return;
-      }
-      // THE WORKER SAYS WHAT IT DID; the lane does not guess, and it no longer COUNTS either.
-      //
-      // `stalled` means the session left no footprint on the tracker — read-only, or a "resumed
-      // here — next: …" line written before the work and nothing after it. The lane used to answer
-      // that by itself: three of them and it latched, then (from 2026-09-20) by waiting a little
-      // longer each time. Both were ways of spending time instead of deciding anything, and the
-      // user threw them out — the host asks the JUDGE now, before this promise resolves, and by
-      // the time `stalled` gets here the task has a handoff note on it, has been decomposed, or is
-      // frozen on a question. So the loop simply goes round: whatever is servable now is servable
-      // on different terms than a moment ago.
-      //
-      // `deferred` is the one case with nothing to go on — no judge could be reached at all — and
-      // only there does this lane wait before serving the SAME task again. Anything else servable
-      // is served in the meantime, because the wait is pinned to the task and not to the lane.
-      if (outcome === TaskSpawn.deferred) {
-        waiting = { key, until: Date.now() + NO_RULING_WAIT_MS };
-      }
+      });
     }
+  };
+
+  /** Runs `deps.spawn` for one task — in a recipe space through `runLanes` when the project has
+   *  more than one lane — and reads what the worker did. */
+  const spawnInLane = async (task: TaskRecord): Promise<TaskSpawn> => {
+    if (!deps.projectDir) return deps.spawn(task);
+    let outcome: TaskSpawn = TaskSpawn.skipped;
+    await runLanes({
+      projectDir: deps.projectDir,
+      wanted: lanes,
+      tasks: [areaOf(task)],
+      spawn: async (_, cwd) => {
+        outcome = await deps.spawn(task, cwd);
+      },
+    });
+    return outcome;
+  };
+
+  const runDispatched = async (
+    db: Surreal,
+    next: TaskRecord,
+    claimed: TaskRecord,
+    childrenBefore: number,
+  ): Promise<void> => {
+    const key = String(next.id);
+    // A spawn that THREW is not a spawn that declined: folding both into `skipped` made every
+    // crash read as "lane unconfigured?" on the board, an explanation for a cause that did not
+    // happen. Each holds, and each says which one it was.
+    let outcome: TaskSpawn;
+    try {
+      outcome = await spawnInLane(next);
+    } catch (err) {
+      running.delete(key);
+      heldUntil = Date.now() + UNATTENDED_HOLD_MS;
+      await unclaim(db, claimed, next);
+      const why = err instanceof Error ? err.message : String(err);
+      setState(TaskState.held, `the task worker for ${key} failed to start: ${why}`);
+      // Held, but not LATCHED — see the triage lane's twin.
+      lookAgainIn(UNATTENDED_HOLD_MS);
+      return;
+    }
+    running.delete(key);
+    if (stopped) return;
+    // Kept claimed: the stand-in picks the same task up as the in-progress one, first. The capped
+    // run got no turn, so it is not a dispatch: counted, it can put the task at the cap and hide
+    // it from the stand-in, leaving an `in_progress` claim nobody holds (msg:s1qauhbehh4hfueqvqco).
+    if (outcome === TaskSpawn.rerouted) {
+      dispatchTimes.get(key)?.pop();
+      void drain();
+      return;
+    }
+    // The server failed the run before it got a turn: no attempt was made, so none is counted.
+    if (outcome === TaskSpawn.crashed || outcome === TaskSpawn.serverDown) {
+      dispatchTimes.get(key)?.pop();
+      const wait = outcome === TaskSpawn.crashed ? serverErrorWait.retry : serverErrorWait.pause;
+      waiting = { crashed: true, key, until: Date.now() + wait };
+      void drain();
+      return;
+    }
+    // A run that filed a subtask handed work to a child; it is not a spin. Counted, a parent
+    // working through one child per run hits the cap and the lane idles beside it
+    // (msg:yvd20empoeq6fpe0h7ld).
+    if ((await countChildren(db, next)) > childrenBefore) dispatchTimes.get(key)?.pop();
+    if (outcome === TaskSpawn.skipped) {
+      heldUntil = Date.now() + UNATTENDED_HOLD_MS;
+      await unclaim(db, claimed, next);
+      setState(
+        TaskState.held,
+        deps.skipReason?.() ??
+          `no task worker could be started for ${key} — the task lane has no profile bound (Profiles tab)`,
+      );
+      lookAgainIn(UNATTENDED_HOLD_MS);
+      return;
+    }
+    // THE WORKER SAYS WHAT IT DID; the lane does not guess, and it no longer COUNTS either.
+    //
+    // `stalled` means the session left no footprint on the tracker — read-only, or a "resumed
+    // here — next: …" line written before the work and nothing after it. The lane used to answer
+    // that by itself: three of them and it latched, then (from 2026-09-20) by waiting a little
+    // longer each time. Both were ways of spending time instead of deciding anything, and the
+    // user threw them out — the host asks the JUDGE now, before this promise resolves, and by
+    // the time `stalled` gets here the task has a handoff note on it, has been decomposed, or is
+    // frozen on a question. So the loop simply goes round: whatever is servable now is servable
+    // on different terms than a moment ago.
+    //
+    // `deferred` is the one case with nothing to go on — no judge could be reached at all — and
+    // only there does this lane wait before serving the SAME task again. Anything else servable
+    // is served in the meantime, because the wait is pinned to the task and not to the lane.
+    if (outcome === TaskSpawn.deferred) {
+      waiting = { key, until: Date.now() + NO_RULING_WAIT_MS };
+    }
+    void drain();
   };
 
   /**
@@ -949,11 +1008,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       if (started) return;
       started = true;
       stopped = false;
+      lanes = deps.projectDir ? laneCapacity(deps.projectDir, deps.lanes ?? 1).lanes : 1;
       setState(TaskState.idle, 'task supervisor started');
       attachAndSelect();
     },
     retry: () => {
       waiting = null;
+      heldUntil = 0;
       if (recheck !== null) clearTimeout(recheck);
       recheck = null;
       // Also the recovery path for a lane that never managed to attach: `ensureAttached` runs
@@ -968,8 +1029,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       servable = null;
       // The worker itself is left to finish (`stop` detaches, it does not kill), but this lane is no
       // longer the thing watching its claim — so it must not signal one after it has stopped either.
-      inFlight = null;
-      signalled = null;
+      running.clear();
+      signalled.clear();
       const stale = attached;
       attached = null;
       setState(TaskState.stopped, 'task supervisor stopped');

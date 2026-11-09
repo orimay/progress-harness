@@ -103,6 +103,8 @@ export interface WorkerBrief {
   guideCliBin: string;
   nodeBin: string;
   projectRoot: string;
+  /** Directory the worker process starts in (a lane's recipe space). Unset = `projectRoot`. */
+  cwd?: string;
   /** The task (or message) this worker is being spawned for — recorded in the worker registry so
    *  a later host can tell which task a dead worker was holding. See `worker-registry.ts`. */
   subject?: string;
@@ -440,7 +442,7 @@ export function planWorker(
           ...brief,
           dir,
           backend: brief.profile.backend,
-          cwd: brief.projectRoot,
+          cwd: brief.cwd ?? brief.projectRoot,
           configDir: accountEnv.CLAUDE_CONFIG_DIR,
           started: Date.now(),
           pid: () => child?.pid,
@@ -465,7 +467,7 @@ export function planWorker(
         // host finds it through the claim's `runDir`. It is NOT unref'd: this host still awaits its
         // exit while it is alive.
         child = spawn(cmd, args, {
-          cwd: brief.projectRoot,
+          cwd: brief.cwd ?? brief.projectRoot,
           env,
           stdio: [fds[0], fds[1], fds[2]],
           detached: true,

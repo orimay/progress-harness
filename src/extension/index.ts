@@ -4285,8 +4285,10 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     // because `in_progress` is a display of a hold and not a lock. The registry is the only store
     // that knows a process is on it, so the dispatch path is given it.
     liveWorkers: () => aliveClaims(),
+    projectDir: s.root,
+    lanes: vscode.workspace.getConfiguration('progressHarness').get<number>('taskLanes', 1),
     loadHold: () => loadHold(readLoad(), aliveClaims(), s.root),
-    spawn: async task => {
+    spawn: async (task, cwd) => {
       const harness = buildHarnessContext(context, s);
       const assignment = harness?.assignments.task;
       if (!harness || !assignment) {
@@ -4313,6 +4315,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
         role: 'task',
         taskId,
         resume: task.state === 'in_progress',
+        ...(cwd !== undefined && cwd !== s.root && { cwd }),
       }).finally(() => {
         if (s.taskRunning === running) s.taskRunning = undefined;
         // The run is over, finished or killed: research it spawned has nobody left to read it.
