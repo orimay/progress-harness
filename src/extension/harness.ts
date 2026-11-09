@@ -1119,10 +1119,11 @@ async function briefText(
             '"result" not matching what command prints now = gap, most important one.',
           // Task 5s0ww9zmqlx28trendby, 2026-11-09: verdicts passed code that never did what the user
           // asked. The validator is the user's manual tester; the tracker refuses a verdict without it.
-          'You are the USER\'s MANUAL TESTER. Judge against what was ASKED — originating messages and parent ask on the start page — not only the criteria: criteria that shrank the ask = gap. ' +
-            'Each criterion you answer (not one a validated subtask carries): exercise it from the user\'s seat and record "accepted":"<what you did → what you saw>" with "acceptedBy", best possible: ' +
-            '"run" automated run against the RUNNING product; "spec" test that specifies the asked behaviour, mocks only at outer boundaries — only where this folder has tests (its recipes/tooling say); "looked" you saw it yourself; "user" user confirmed via a "confirmAcs" question. ' +
-            'Anything below "run" carries "acceptedWhyNot":"<why better was impossible>". A test file is "spec", never "run". Project whose product is a command you can call (CLI, script, server) = run it yourself against throwaway state; "cannot launch from here" is no reason then. ' +
+          'ASSUME THE WORKER IS WRONG, then try to prove it. First read what was ASKED — originating messages and parent ask on the start page; criteria are only the worker\'s reading of it, and criteria that shrank the ask = gap. ' +
+            'Then: "given that request, and the worker says done — what would show it is NOT?" Find that cheapest observation and make it. Holds for any deliverable — code, doc, research, decision, config, data. ' +
+            'Each criterion you answer (not one a validated subtask carries): use the deliverable where the user would and record "accepted":"<what you did to catch it not done → what you saw>" with "acceptedBy", best possible: ' +
+            '"run" you used the delivered thing itself, the way the user will (ran the command, opened the page, followed the doc, re-derived the finding from its sources); "spec" a test that specifies the asked behaviour, mocks only at outer boundaries — only where this folder has tests (its recipes/tooling say); "looked" you inspected it; "user" user confirmed via a "confirmAcs" question. ' +
+            'Anything below "run" carries "acceptedWhyNot":"<why better was impossible>". A test file is "spec", never "run". Delivered thing you can call or open yourself (command, script, server, file) = do it, against throwaway state where it writes; "cannot launch from here" is no reason then. ' +
             'Verdict also carries "request":"<what was asked, in user\'s terms → what delivery does for it>". Parent: re-accept only what no validated subtask covers, plus that the subtasks add up to the whole ask.',
           // USER, 2026-10-14 (note dx069cc8): a worker's record may pass and still not prove its
           // criterion — a whole-suite run, a happy-path test. Passing is not enough; fit is judged.

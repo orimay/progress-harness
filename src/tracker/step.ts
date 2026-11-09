@@ -2326,7 +2326,7 @@ function acceptanceProblem(entry: AcCheck, userConfirmed: boolean): string | und
     return `"acceptedBy": "${entry.acceptedBy}" needs "acceptedWhyNot" — why no automated run against the product was possible.`;
   // 2026-11-10: a validator labelled a filtered test "run". A run drives the product, not a test file.
   if (entry.acceptedBy === AcceptedBy.run && `${entry.checked ?? ''} ${accepted}`.match(PATH_TOKEN)?.some(p => TEST_PATH.test(p)))
-    return '"acceptedBy": "run" names a test file — that is "spec". A run drives the product itself (its command, page, screen, process); else say "spec" with "acceptedWhyNot".';
+    return '"acceptedBy": "run" names a test file — that is "spec". A run uses the delivered thing itself, the way the user will; else say "spec" with "acceptedWhyNot".';
   if (entry.acceptedBy === AcceptedBy.user && !userConfirmed)
     return '"acceptedBy": "user" needs the user\'s answer to a question naming this criterion in "confirmAcs".';
   return undefined;
@@ -2347,7 +2347,7 @@ function wiringProblem(entry: AcCheck): string | undefined {
   const none = (entry.noEntryPoint ?? '').trim();
   const ask =
     '"reachedFrom":"<product entry point a user or the product runs (command, page, screen, process) → call path to the new code>", ' +
-    'or "noEntryPoint":"<why this criterion is not about what the product does>".';
+    'or "noEntryPoint":"<why nothing runs it — a doc, research, decision, removal: say where it is used instead>".';
   if (reached === '' && none === '') return `no "reachedFrom" — code only its own tests call is not done. Add ${ask}`;
   if (reached !== '') {
     if (reached.length < 15 || vacuous(reached)) return `"reachedFrom": "${reached}" names no entry point. Add ${ask}`;
@@ -7958,9 +7958,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           { ...acEcho, check: state.check },
           `${sid}: criterion ${v.ac} is not accepted — ${problem}`,
-          `Act as the user's manual tester: exercise criterion ${v.ac} the way the user would, from the running product, and re-send its entry with ` +
-            '"accepted":"<what you did from the user seat → what you saw>","acceptedBy":"run|spec|looked|user" ' +
-            '(run = automated run against the running product, best; spec = a test that specifies the asked behaviour, mocks only at outer boundaries, only where this folder has tests; ' +
+          `Assume criterion ${v.ac} is NOT done and try to show it: use the delivered thing the way the user would, and re-send its entry with ` +
+            '"accepted":"<what you did to catch it not done → what you saw>","acceptedBy":"run|spec|looked|user" ' +
+            '(run = used the delivered thing itself — command, page, doc, finding re-derived — best; spec = a test that specifies the asked behaviour, mocks only at outer boundaries, only where this folder has tests; ' +
             'looked = you looked at it; user = the user confirmed via a "confirmAcs" question) and, unless "run", "acceptedWhyNot":"<why a better kind was impossible>".',
           '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
         );
@@ -16037,13 +16037,14 @@ const HELP_TOPICS: Record<string, string> = {
     'process) → call path to the new code. Code only its own tests call is not done, so an\n' +
     'entry naming only test files is refused. Criterion not about what product does\n' +
     '(wording, docs, removal, the tests themselves)? "noEntryPoint":"<why>" instead.\n' +
-    'VALIDATOR ACCEPTS LIKE USER\'S MANUAL TESTER: each criterion it answers itself also\n' +
-    'carries "accepted":"<what it did from user seat → what it saw>" and "acceptedBy":\n' +
-    '"run" (automated, against running product — best), "spec" (test specifying asked\n' +
-    'behaviour, mocks only at outer boundaries, only where folder has tests), "looked", or\n' +
-    '"user" (answered "confirmAcs" question); below "run" add "acceptedWhyNot":"<why>".\n' +
-    'Verdict carries "request":"<what was asked → what delivery does for it>". Criteria a\n' +
-    'validated subtask carries are not re-accepted.\n' +
+    'VALIDATOR TRIES TO PROVE IT NOT DONE, for any deliverable (code, doc, research,\n' +
+    'decision): each criterion it answers itself also carries "accepted":"<what it did to\n' +
+    'catch it not done → what it saw>" and "acceptedBy": "run" (used the delivered thing\n' +
+    'itself, the way the user will — best), "spec" (test specifying asked behaviour, mocks\n' +
+    'only at outer boundaries, only where folder has tests; a test file is never "run"),\n' +
+    '"looked", or "user" (answered "confirmAcs" question); below "run" add\n' +
+    '"acceptedWhyNot":"<why>". Verdict carries "request":"<what was asked → what delivery\n' +
+    'does for it>". Criteria a validated subtask carries are not re-accepted.\n' +
     'BRANCH task (one with subtasks) is asked only about criteria its subtasks do not\n' +
     'cover: page prints parent ACs and subtask ACs side by side, and YOU make\n' +
     'coverage call — "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each\n' +
