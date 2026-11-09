@@ -24,6 +24,18 @@ export interface LaneResult {
   conflict?: string;
   /** Times the task was put back on the queue after its change could not land. */
   requeued?: number;
+  /** Validate lane's verdict; absent when no validate hook was given. */
+  approved?: boolean;
+  /** Times the validate lane judged this task (a clean landing adds none). */
+  validations?: number;
+}
+
+/** Order of lanes: task -> validate -> weave. Weave exists only with a passing recipe. */
+export type LaneName = 'task' | 'validate' | 'weave';
+export interface LaneEvent {
+  lane: LaneName;
+  id: string;
+  phase: 'start' | 'end';
 }
 
 export interface RunLanesOptions {
@@ -33,6 +45,9 @@ export interface RunLanesOptions {
   spawn: (task: LaneTask, cwd: string) => Promise<void>;
   /** Runs per task before a conflict is given up on and reported (default 2). */
   maxAttempts?: number;
+  /** Validate lane: judges a finished change in its space. Rejected changes never land. */
+  validate?: (task: LaneTask, cwd: string) => Promise<boolean>;
+  onEvent?: (e: LaneEvent) => void;
 }
 
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
@@ -49,11 +64,32 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   const results: LaneResult[] = [];
   const maxAttempts = opts.maxAttempts ?? 2;
   const attempts = new Map<string, number>();
+  const emit = (lane: LaneName, id: string, phase: 'start' | 'end') => opts.onEvent?.({ lane, id, phase });
+  const validations = new Map<string, number>();
+  const judge = async (task: LaneTask, cwd: string): Promise<boolean | undefined> => {
+    if (!opts.validate) return undefined;
+    emit('validate', task.id, 'start');
+    validations.set(task.id, (validations.get(task.id) ?? 0) + 1);
+    const ok = await opts.validate(task, cwd);
+    emit('validate', task.id, 'end');
+    return ok;
+  };
+  const verdict = (r: LaneResult, approved: boolean | undefined): LaneResult =>
+    approved === undefined ? r : { ...r, approved, validations: validations.get(r.id) };
+  // Weave lane: one landing at a time; it only writes the source, never another lane's space.
+  let weave: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => T): Promise<T> => {
+    const next = weave.then(fn);
+    weave = next.catch(() => undefined);
+    return next;
+  };
 
   const runOne = async (task: LaneTask): Promise<void> => {
     if (!isolated) {
+      emit('task', task.id, 'start');
       await opts.spawn(task, opts.projectDir);
-      results.push({ id: task.id, cwd: opts.projectDir });
+      emit('task', task.id, 'end');
+      results.push(verdict({ id: task.id, cwd: opts.projectDir }, await judge(task, opts.projectDir)));
       return;
     }
     const root = mkdtempSync(join(tmpdir(), 'guide-lane-'));
@@ -61,16 +97,29 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
     try {
       const s = runStep(isolated.setup, space, opts.projectDir);
       if (!s.ok) throw new Error(`lane setup failed for ${task.id}: ${s.out.trim()}`);
+      emit('task', task.id, 'start');
       await opts.spawn(task, space);
+      emit('task', task.id, 'end');
+      const approved = await judge(task, space);
+      if (approved === false) {
+        results.push(verdict({ id: task.id, cwd: space }, false));
+        runStep(isolated.teardown, space, opts.projectDir);
+        return;
+      }
       // A refused land leaves the source as it was; the task reruns from the source as it is now.
-      let c = runStep(isolated.contribute, space, opts.projectDir);
-      if (!c.ok && isolated.resolve && runStep(isolated.resolve, space, opts.projectDir).ok)
-        c = runStep(isolated.contribute, space, opts.projectDir);
+      const c = await serial(() => {
+        emit('weave', task.id, 'start');
+        let r = runStep(isolated.contribute, space, opts.projectDir);
+        if (!r.ok && isolated.resolve && runStep(isolated.resolve, space, opts.projectDir).ok)
+          r = runStep(isolated.contribute, space, opts.projectDir);
+        emit('weave', task.id, 'end');
+        return r;
+      });
       const n = (attempts.get(task.id) ?? 0) + 1;
       attempts.set(task.id, n);
       if (!c.ok && n < maxAttempts) queue.unshift(task);
       else {
-        const result: LaneResult = { id: task.id, cwd: space };
+        const result = verdict({ id: task.id, cwd: space }, approved);
         if (n > 1) result.requeued = n - 1;
         if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
         results.push(result);

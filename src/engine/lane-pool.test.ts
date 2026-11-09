@@ -190,3 +190,112 @@ describe('runLanes contribute-back', () => {
     expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toMatch(/^from [ab]\n$/);
   });
 });
+
+describe('runLanes weave lane', () => {
+  /** The test recipe lands edits to files the source already holds. */
+  const withFiles = (dir: string) => {
+    for (const f of ['a.txt', 'b.txt']) writeFileSync(join(dir, f), 'orig\n');
+    return dir;
+  };
+  /** Spawn writing `file` in its space after `ms`; records what `seed.txt` held at start and end. */
+  const editor = (plan: Record<string, { file: string; ms: number }>, seeds: Map<string, string[]>) =>
+    async (task: LaneTask, cwd: string): Promise<void> => {
+      const before = readFileSync(join(cwd, 'seed.txt'), 'utf8');
+      await new Promise(r => setTimeout(r, plan[task.id].ms));
+      writeFileSync(join(cwd, plan[task.id].file), `${task.id}\n`);
+      seeds.set(task.id, [before, readFileSync(join(cwd, 'seed.txt'), 'utf8')]);
+    };
+
+  it('two concurrent lanes land serially through the weave lane, each after its validation', async () => {
+    const dir = withFiles(project(PASSING));
+    const events: string[] = [];
+    let weaving = 0;
+    let maxWeaving = 0;
+    const results = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      spawn: editor({ a: { file: 'a.txt', ms: 40 }, b: { file: 'b.txt', ms: 40 } }, new Map()),
+      validate: async () => true,
+      onEvent: e => {
+        events.push(`${e.lane} ${e.phase} ${e.id}`);
+        if (e.lane === 'weave') maxWeaving = Math.max(maxWeaving, (weaving += e.phase === 'start' ? 1 : -1));
+      },
+    });
+    expect(maxWeaving).toBe(1);
+    for (const id of ['a', 'b']) {
+      expect(events.indexOf(`weave start ${id}`)).toBeGreaterThan(events.indexOf(`validate end ${id}`));
+      expect(events.indexOf(`validate start ${id}`)).toBeGreaterThan(events.indexOf(`task end ${id}`));
+    }
+    expect(events.filter(e => e.startsWith('task start')).length).toBe(2);
+    expect(events.indexOf('task start b')).toBeLessThan(events.indexOf('task end a'));
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('a\n');
+    expect(readFileSync(join(dir, 'b.txt'), 'utf8')).toBe('b\n');
+    expect(results.every(r => r.approved === true && !r.conflict)).toBe(true);
+  });
+
+  it('clean landing keeps the approval and asks the validate lane nothing more', async () => {
+    const calls: string[] = [];
+    const results = await runLanes({
+      projectDir: withFiles(project(PASSING)),
+      wanted: 2,
+      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      spawn: editor({ a: { file: 'a.txt', ms: 10 }, b: { file: 'b.txt', ms: 10 } }, new Map()),
+      validate: async t => (calls.push(t.id), true),
+    });
+    expect(calls.sort()).toEqual(['a', 'b']);
+    expect(results.map(r => [r.id, r.approved, r.validations]).sort()).toEqual([['a', true, 1], ['b', true, 1]]);
+  });
+
+  it('rejected change never reaches the weave lane', async () => {
+    const dir = withFiles(project(PASSING));
+    const events: string[] = [];
+    const [r] = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [{ id: 'a', tags: ['ui'] }],
+      spawn: editor({ a: { file: 'a.txt', ms: 5 } }, new Map()),
+      validate: async () => false,
+      onEvent: e => events.push(e.lane),
+    });
+    expect(r.approved).toBe(false);
+    expect(events).not.toContain('weave');
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('orig\n');
+  });
+
+  it('a landing does not touch a lane space whose worker is mid-edit', async () => {
+    const dir = withFiles(project(PASSING));
+    const seeds = new Map<string, string[]>();
+    const events: string[] = [];
+    await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      spawn: editor({ a: { file: 'seed.txt', ms: 5 }, b: { file: 'b.txt', ms: 150 } }, seeds),
+      validate: async () => true,
+      onEvent: e => events.push(`${e.lane} ${e.phase} ${e.id}`),
+    });
+    expect(events.indexOf('weave end a')).toBeLessThan(events.indexOf('task end b'));
+    expect(readFileSync(join(dir, 'seed.txt'), 'utf8')).toBe('a\n');
+    expect(seeds.get('b')).toEqual(['seed\n', 'seed\n']);
+  });
+
+  for (const [name, recipe] of [['no recipe', undefined], ['failing recipe', { ...PASSING, contribute: 'true' }]] as const) {
+    it(`${name}: one task lane and no weave lane`, async () => {
+      const lanes: string[] = [];
+      let live = 0;
+      let maxLive = 0;
+      await runLanes({
+        projectDir: project(recipe),
+        wanted: 4,
+        tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+        spawn: async () => { maxLive = Math.max(maxLive, ++live); await new Promise(r => setTimeout(r, 20)); live--; },
+        validate: async () => true,
+        onEvent: e => lanes.push(e.lane),
+      });
+      expect(maxLive).toBe(1);
+      expect(lanes).toContain('task');
+      expect(lanes).not.toContain('weave');
+    });
+  }
+});
