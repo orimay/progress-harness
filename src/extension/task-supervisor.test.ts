@@ -2087,3 +2087,135 @@ describe('task supervisor — finished lane change lands in source', () => {
     expect(others).toEqual(['seed\n', 'seed\n']);
   });
 });
+
+describe('task supervisor — validated lane changes land through the weave lane', () => {
+  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  const RECIPE = {
+    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    conflict: `${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
+    // Logs entry and exit of each landing, slowly, so two landings at once would interleave.
+    contribute: `mkdir -p "$GUIDE_SOURCE/.guide"; echo in >> "$GUIDE_SOURCE/.guide/land.log"; sleep 0.3; bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done; echo out >> "$GUIDE_SOURCE/.guide/land.log"`,
+    teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
+  };
+  const project = (recipe: unknown = RECIPE): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'task-sup-weave-'));
+    for (const f of ['a.txt', 'b.txt']) writeFileSync(join(dir, f), 'seed\n');
+    mkdirSync(join(dir, '.guide'), { recursive: true });
+    if (recipe) writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe));
+    return dir;
+  };
+  type Work = { tag: string; file: string; text: string; approve?: boolean; slow?: number };
+  const run = async (dir: string, work: Work[]) => {
+    const byTitle = new Map(work.map((w, i) => [`weave ${i}`, w]));
+    const verdicts: { text: string; cwd: string; sourceHad: string }[] = [];
+    const seenMidEdit = new Map<string, string>();
+    let live = 0;
+    let maxLive = 0;
+    let finished = 0;
+    for (const [i, w] of work.entries())
+      await insertTask(db, { title: `weave ${i}`, summary: `weave ${i}`, tags: [w.tag] }, NO_EMBED);
+    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+      const w = byTitle.get(String(task.title))!;
+      maxLive = Math.max(maxLive, ++live);
+      try {
+        writeFileSync(join(cwd!, w.file), w.text);
+        await settle(w.slow ?? 300);
+        // Still mid-edit: whatever landed meanwhile must not have reached this space.
+        const other = w.file === 'a.txt' ? 'b.txt' : 'a.txt';
+        seenMidEdit.set(w.text, readFileSync(join(cwd!, other), 'utf8'));
+        // What a real completion does: the task waits for the validator.
+        await updateTaskFields(db, task.id as never, { state: 'validating' }, NO_EMBED);
+        return TaskSpawn.worked;
+      } finally {
+        live--;
+        finished++;
+      }
+    };
+    const awaitVerdict = async (task: { id: unknown; title?: string }, cwd: string): Promise<boolean> => {
+      const w = byTitle.get(String(task.title))!;
+      verdicts.push({ text: w.text, cwd, sourceHad: readFileSync(join(dir, w.file), 'utf8') });
+      const ok = w.approve !== false;
+      await updateTaskFields(db, task.id as never, { state: ok ? 'done' : 'open' }, NO_EMBED);
+      if (!ok) await updateTaskFields(db, task.id as never, { state: 'feedback' }, NO_EMBED);
+      return ok;
+    };
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, awaitVerdict, projectDir: dir, lanes: 2 });
+    sup.start();
+    await until(() => finished >= work.length && sup.state() === TaskState.idle, 15_000);
+    await settle(500);
+    await sup.stop();
+    const landLog = (() => {
+      try {
+        return readFileSync(join(dir, '.guide', 'land.log'), 'utf8').trim().split('\n');
+      } catch {
+        return [];
+      }
+    })();
+    return { verdicts, seenMidEdit, maxLive, landLog };
+  };
+
+  it('two concurrent lanes are each validated in their own space, then land one at a time', async () => {
+    const dir = project();
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n' },
+      { tag: 'area-b', file: 'b.txt', text: 'from B\n' },
+    ]);
+    const src = [readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')];
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.maxLive).toBe(2);
+    expect(r.verdicts.map(v => v.text).sort()).toEqual(['from A\n', 'from B\n']);
+    // Judged in the lane's space, before its change reached the source.
+    expect(r.verdicts.every(v => v.cwd !== dir && v.sourceHad === 'seed\n')).toBe(true);
+    expect(new Set(r.verdicts.map(v => v.cwd)).size).toBe(2);
+    expect(r.landLog).toEqual(['in', 'out', 'in', 'out']);
+    expect(src).toEqual(['from A\n', 'from B\n']);
+  });
+
+  it('a clean landing keeps the approval: one verdict per task, task stays done', async () => {
+    const dir = project();
+    const r = await run(dir, [{ tag: 'area-a', file: 'a.txt', text: 'from A\n' }]);
+    const [row] = (await db.query<[{ state: string }[]]>("SELECT state FROM task WHERE title = 'weave 0'"))[0];
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.verdicts).toHaveLength(1);
+    expect(r.landLog).toEqual(['in', 'out']);
+    expect(row.state).toBe('done');
+  });
+
+  it('a rejected change never lands', async () => {
+    const dir = project();
+    const r = await run(dir, [{ tag: 'area-a', file: 'a.txt', text: 'from A\n', approve: false }]);
+    const a = readFileSync(join(dir, 'a.txt'), 'utf8');
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.verdicts).toHaveLength(1);
+    expect(r.landLog).toEqual([]);
+    expect(a).toBe('seed\n');
+  });
+
+  it('a lane mid-edit is not synced with a change that landed meanwhile', async () => {
+    const dir = project();
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n', slow: 100 },
+      { tag: 'area-b', file: 'b.txt', text: 'from B\n', slow: 2500 },
+    ]);
+    const a = readFileSync(join(dir, 'a.txt'), 'utf8');
+    rmSync(dir, { recursive: true, force: true });
+    // A landed while B was still editing; B's space still holds the seed it started from.
+    expect(a).toBe('from A\n');
+    expect(r.seenMidEdit.get('from B\n')).toBe('seed\n');
+  });
+
+  it.each([
+    ['no recipe', null],
+    ['failing recipe', { ...RECIPE, setup: 'exit 3' }],
+  ])('%s: one task lane in the real tree, no validate-then-weave step', async (_, recipe) => {
+    const dir = project(recipe);
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n' },
+      { tag: 'area-b', file: 'b.txt', text: 'from B\n' },
+    ]);
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.maxLive).toBe(1);
+    expect(r.verdicts).toEqual([]);
+    expect(r.landLog).toEqual([]);
+  });
+});

@@ -433,6 +433,9 @@ interface FolderSession {
   /** Tasks (short ids) a supervisor stopped but the tracker would not park — kept out of every lane
    *  for the session, so the ruling still ends the loop. See `holdOut`. */
   readonly heldOut: Set<string>;
+  /** Recipe space of each task whose completed change waits for its verdict before the weave lane
+   *  lands it (short id → space). The validate lane runs that task's validator there. */
+  readonly laneSpaces: Map<string, string>;
   /** The tracker's page for the task each supervised lane is on — see `readTaskView`. */
   readonly supervisedContext: Partial<Record<WorkerRole, string>>;
   /** The subtasks a stopped run's task is decomposed into, per lane. */
@@ -1276,6 +1279,7 @@ function openSession(context: vscode.ExtensionContext, root: string): FolderSess
     supervisorNotes: {},
     findingLedger: new FindingLedger(),
     heldOut: new Set(),
+    laneSpaces: new Map(),
     supervisedContext: {},
     pendingSplit: {},
     pendingFreeze: {},
@@ -4289,6 +4293,21 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     projectDir: s.root,
     lanes: vscode.workspace.getConfiguration('progressHarness').get<number>('taskLanes', 1),
     loadHold: () => loadHold(readLoad(), aliveClaims(), s.root),
+    // task -> validate -> weave: the validate lane picks the `validating` row up as usual, but runs
+    // its validator in the lane's space; the verdict is the row leaving `validating`.
+    awaitVerdict: async (task, cwd) => {
+      const id = shortTaskId(String(task.id)) ?? String(task.id);
+      s.laneSpaces.set(id, cwd);
+      try {
+        for (;;) {
+          const row = await findTaskByShortId(await connectGuide(s.root), id);
+          if (row?.state !== 'validating') return row?.state === 'done';
+          await new Promise(r => setTimeout(r, 3000));
+        }
+      } finally {
+        s.laneSpaces.delete(id);
+      }
+    },
     spawn: async (task, cwd) => {
       const harness = buildHarnessContext(context, s);
       const assignment = harness?.assignments.task;
@@ -4546,9 +4565,10 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
       }
       // ONE worker, ONE task, awaited to completion: this lane spawns the next only after this
       // promise settles. It does NOT hold up the task lane, which is the point of the split.
+      const space = s.laneSpaces.get(shortTaskId(taskId) ?? taskId);
       s.runTraces.validate = picked.trace;
       started?.();
-      const ran = await runWorker(harness, runnable, { role: 'validate', taskId });
+      const ran = await runWorker(harness, runnable, { role: 'validate', taskId, ...(space !== undefined && { cwd: space }) });
       return readValidateRun(s, harness, runnable, taskId, ran);
     },
     // The lane's own `skipped` wording is a guess about configuration; when the host knows the

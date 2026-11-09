@@ -181,6 +181,13 @@ export interface TaskSupervisorDeps {
   /** Workers wanted at once; `laneCapacity` may grant fewer. Default 1. */
   lanes?: number;
   /**
+   * Validate lane for a change still in its recipe space: runs the validator there and resolves
+   * `true` when it approved (task `done`). Asked only with more than one lane, and only when the
+   * worker completed (task `validating`). Approved changes then land one at a time through the
+   * weave lane; a rejected one never lands.
+   */
+  awaitVerdict?: (task: TaskRecord, cwd: string) => Promise<boolean>;
+  /**
    * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
    * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
    * answer to exactly one of its causes. A lane skipped because its ACCOUNT is out of budget until
@@ -909,6 +916,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       spawn: async (_, cwd) => {
         outcome = await deps.spawn(task, cwd);
       },
+      // task -> validate -> weave: a completed change is judged in its space before it lands.
+      ...(lanes > 1 && deps.awaitVerdict && {
+        validate: async (_: LaneTask, cwd: string) => {
+          const row = await getTask(await deps.connect(), task.id);
+          return row?.state === 'validating' ? deps.awaitVerdict!(row, cwd) : undefined;
+        },
+      }),
     });
     // Its change could not land even on a fresh source: the source is untouched, and the task goes
     // back to the queue, uncounted, to run again on whatever the source holds by then.

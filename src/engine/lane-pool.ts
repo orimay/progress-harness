@@ -92,7 +92,7 @@ export interface RunLanesOptions {
   /** Runs per task before a conflict is given up on and reported (default 2). */
   maxAttempts?: number;
   /** Validate lane: judges a finished change in its space. Rejected changes never land. */
-  validate?: (task: LaneTask, cwd: string) => Promise<boolean>;
+  validate?: (task: LaneTask, cwd: string) => Promise<boolean | undefined>;
   onEvent?: (e: LaneEvent) => void;
   /**
    * Weaver: resolves a refused landing in the space. With it (and `reviewResolution`) a conflict no
