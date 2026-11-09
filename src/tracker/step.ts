@@ -16663,6 +16663,11 @@ const HELP_TOPICS: Record<string, string> = {
     'what reader scanning index sees — then full rule below it, unless title says it all.\n' +
     'WRITE RULE: "rule" is ONE line saying what to do ("Size token-waste work by measured share").\n' +
     'Task brief prints title + rule only; body loads on demand. Edit keeps stored rule unless sent.\n' +
+    'CHANGE STANDING RULE — every worker may, whenever work shows one missing, wrong or duplicated:\n' +
+    '  ADD     file it: "tag" + "text" + "rule" (above).\n' +
+    '  FIX     file corrected entry under same tag, then retire old one by its id.\n' +
+    '  MERGE   two entries say one thing: file the combined rule + "mergeWith": ["<old id>"].\n' +
+    '  RETIRE  rule no longer true: "topicId" + "clear" (preview), then again with "confirm": true.\n' +
     'NOT {"page":"discovery"}, which\n' +
     'writes task-owned context row that expires once no task cites it — standing rule filed\n' +
     'there dies with last task that needed it.\n' +

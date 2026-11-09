@@ -818,6 +818,12 @@ async function briefText(
     'EVERY text you write (task fields, evidence, notes, log lines, questions, answers, defer reason/next, MCP asks, final report) is read by USER and later agents: MARKDOWN, plain words, context. ' +
     'Read {"help":"writing"} before first one — rules there.';
   /**
+   * Task jblajjraejxb5xtpr3i1: workers learned standing rules are theirs to change only by being
+   * refused. One line in every lane says so; the how lives in `{"help":"topic"}` (pointer, not copy).
+   */
+  const rulesEditableRule =
+    'STANDING RULES ARE YOURS TO EDIT: add, fix, merge or retire one when work shows it missing, wrong or duplicated. How: {"help":"topic"}.';
+  /**
    * USER REPORT (msg ibuhz1qi3gg43918u7ha): tasks filed with a prose `summary` showed as a wall of
    * bold text on the board. Filing pages refuse it (`summaryRefusal`, `src/tracker/step.ts`); the
    * brief says it first so a filing lands right the first time.
@@ -1175,6 +1181,7 @@ async function briefText(
           'Each "gap" = missing THING, not failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): next worker acts on those words under that criterion, cannot re-run check you did not describe.',
           'QUESTION ONLY for decision USER must make — preference, priority, trade-off not settled by repo, task, log. "Work not finished" never is. About to ask whether task stays open? Answer known: reject.',
           writingRule,
+          rulesEditableRule,
           imageRule,
           "Never edit task prose. Never ask user directly. Return with verdict.",
         ].join('\n')
@@ -1194,6 +1201,7 @@ async function briefText(
             acHonestyRule,
             criteriaRule,
             writingRule,
+            rulesEditableRule,
             titleRule,
             answerRule,
             noSubagentsRule,
@@ -1215,6 +1223,7 @@ async function briefText(
             acHonestyRule,
             criteriaRule,
             writingRule,
+            rulesEditableRule,
             titleRule,
             answerRule,
             noSubagentsRule,
