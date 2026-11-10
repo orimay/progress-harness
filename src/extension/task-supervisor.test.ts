@@ -4,7 +4,8 @@
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
 import type { Surreal } from 'surrealdb';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -2007,6 +2008,117 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     rmSync(dir, { recursive: true, force: true });
     expect(log.maxLive).toBe(1);
     expect([...log.cwds.values()]).toEqual([dir, dir]);
+  });
+});
+
+describe('task supervisor — lane spaces: orphans, landing order, sync points', () => {
+  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  /** Copying recipe; every step appends `<step> <space>` to `log` so a test can order them. */
+  const recipe = (log: string) => ({
+    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    conflict: `echo "sync $GUIDE_SPACE" >> '${log}'; ${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
+    contribute: `echo "sync $GUIDE_SPACE" >> '${log}'; bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done`,
+    teardown: `echo "teardown $GUIDE_SPACE" >> '${log}'; rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"`,
+  });
+  const project = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'task-sup-spaces-'));
+    const log = join(dir, '..', `${dir.split('/').pop()}.log`);
+    writeFileSync(log, '');
+    writeFileSync(join(dir, 'seed.txt'), 'seed\n');
+    mkdirSync(join(dir, '.guide'), { recursive: true });
+    writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe(log)));
+    return { dir, log, lines: () => readFileSync(log, 'utf8').trim().split('\n') };
+  };
+  const orphan = (dir: string, pid: number) => {
+    const root = mkdtempSync(join(tmpdir(), 'guide-lane-'));
+    mkdirSync(join(root, 'space'));
+    writeFileSync(join(root, 'space', 'half-edit.txt'), 'x');
+    writeFileSync(join(root, 'owner.json'), JSON.stringify({ project: dir, pid }));
+    return root;
+  };
+  const exists = (p: string) => {
+    try {
+      readFileSync(join(p, 'owner.json'));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it('a space a killed lane left behind is torn down and removed at start; a live one is kept', async () => {
+    const { dir, lines } = project();
+    const dead = spawnSync('true').pid!;
+    const left = orphan(dir, dead);
+    const live = orphan(dir, process.pid);
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: async () => TaskSpawn.worked, projectDir: dir, lanes: 2 });
+    sup.start();
+    await until(() => !exists(left), 10_000);
+    await sup.stop();
+    expect(lines()).toContain(`teardown ${join(left, 'space')}`);
+    expect(exists(live)).toBe(true);
+    rmSync(live, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a task waiting on another is served only once that one has landed, not when it is approved', async () => {
+    const { dir } = project();
+    writeFileSync(join(dir, 'a.txt'), 'seed\n');
+    const a = await insertTask(db, { title: 'dep A', summary: 'A', tags: ['area-a'] }, NO_EMBED);
+    await insertTask(db, { title: 'dep B', summary: 'B', tags: ['area-b'], blocked_by: [a.id] }, NO_EMBED);
+    const seenAtB: string[] = [];
+    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+      if (task.title === 'dep A') {
+        writeFileSync(join(cwd!, 'a.txt'), 'from A\n');
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        // Approved, change still in its space.
+        await settle(800);
+      } else {
+        seenAtB.push(readFileSync(join(dir, 'a.txt'), 'utf8'));
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+      }
+      return TaskSpawn.worked;
+    };
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, projectDir: dir, lanes: 2 });
+    sup.start();
+    await until(() => seenAtB.length > 0, 15_000).catch(() => undefined);
+    await sup.stop();
+    rmSync(dir, { recursive: true, force: true });
+    expect(seenAtB).toEqual(['from A\n']);
+  });
+
+  it('no sync step touches a lane space while its worker is still editing', async () => {
+    const { dir, log, lines } = project();
+    for (const t of ['area-a', 'area-b', 'area-c'])
+      await insertTask(db, { title: `sync ${t}`, summary: t, tags: [t] }, NO_EMBED);
+    let ran = 0;
+    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+      appendFileSync(log, `edit-start ${cwd}\n`);
+      await settle(300);
+      writeFileSync(join(cwd!, `${String(task.title).slice(-1)}.txt`), 'x');
+      await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+      appendFileSync(log, `edit-end ${cwd}\n`);
+      ran++;
+      return TaskSpawn.worked;
+    };
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, projectDir: dir, lanes: 2 });
+    sup.start();
+    await until(() => ran === 3 && sup.state() === TaskState.idle, 15_000);
+    await settle(300);
+    await sup.stop();
+    const all = lines();
+    rmSync(dir, { recursive: true, force: true });
+    const editing = new Set<string>();
+    const midEdit: string[] = [];
+    let syncs = 0;
+    for (const l of all) {
+      const [step, space] = [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)];
+      if (step === 'edit-start') editing.add(space);
+      else if (step === 'edit-end') editing.delete(space);
+      else if (step === 'sync' && editing.has(space)) midEdit.push(l);
+      if (step === 'sync' && all.includes(`edit-start ${space}`)) syncs++;
+    }
+    expect(syncs).toBeGreaterThanOrEqual(3);
+    expect(midEdit).toEqual([]);
   });
 });
 
