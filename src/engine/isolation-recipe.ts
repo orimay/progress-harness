@@ -8,6 +8,7 @@
  *   contribute  apply the space's change onto the source; non-zero exit = it could not
  *   conflict    print the paths that kept `contribute` from landing
  *   resolve     (optional) try to settle a conflict in the space; `contribute` is retried after
+ *   origin      (optional) print descriptions of the source commits that introduced the code the space's change rewrites
  *
  * The harness knows no tool: it only runs these commands and reads exit code and output. Before
  * any lane beyond the first is allowed, the recipe must pass `selfTest` on a scratch source.
@@ -29,6 +30,8 @@ export interface IsolationRecipe {
   resolve?: string;
   /** Reruns the change's affected checks in its space before hand-back; red = the change does not land. */
   rerun?: string;
+  /** Prints the descriptions of the source commits that introduced the code the space's change rewrites; landed task ids in it = tasks a resolution involves. */
+  origin?: string;
 }
 
 export interface LaneCapacity {

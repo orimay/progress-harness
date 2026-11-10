@@ -99,6 +99,7 @@ import {
   WeaveLane,
   type WeaveRequest,
 } from '../engine/lane-pool.ts';
+import type { ReviewPlan } from '../engine/resolution-review.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -203,7 +204,7 @@ export interface TaskSupervisorDeps {
    */
   weave?: (req: WeaveRequest) => Promise<void>;
   /** Validate lane for a resolution: ONE review judged against the ACs of every involved task. */
-  reviewResolution?: (req: { tasks: LaneTask[]; space: string }) => Promise<ResolutionVerdict>;
+  reviewResolution?: (req: { tasks: LaneTask[]; space: string; plan: ReviewPlan }) => Promise<ResolutionVerdict>;
   /**
    * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
    * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
@@ -404,7 +405,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let lanes = 1;
   /** A worker that could not start holds the lane until then (or `retry`), so its unclaim write does not spin it. */
   let heldUntil = 0;
-  const areaOf = (t: TaskRecord): LaneTask => ({ id: String(t.id), tags: t.tags ?? [], acs: t.acs ?? [] });
+  const areaOf = (t: TaskRecord): LaneTask => ({ id: String(t.id), tags: t.tags ?? [], acs: t.acs ?? [], ...(t.parent && { parent: String(t.parent) }) });
   /** A task already running, or one whose area overlaps a running one, is not dispatched now. */
   // A task waiting on one still in a lane waits until its change has LANDED: approved (done) is
   // not enough while the change sits in that lane's space.
@@ -951,6 +952,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       fileRepairTask,
       // A red rerun, or the review marking one task incompatible: only that task goes back to work.
       onReopen: (id: string) => void reopen(id),
+      // A reopened child leaves the parent ACs it covered uncovered: the parent waits on it again.
+      onCoverageLost: ({ parent }: { parent: string }) => void reopen(parent),
       spawn: async (_, cwd) => {
         outcome = await deps.spawn(task, cwd);
       },

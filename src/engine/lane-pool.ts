@@ -14,12 +14,18 @@ import type { Surreal } from 'surrealdb';
 import { addLaneQuestion } from '../tracker/db/lane-questions.ts';
 import { laneCapacity, loadRecipe, runStep } from './isolation-recipe.ts';
 import { reportHandBackFailure } from './parallel-guard.ts';
+import { type AcRef, type ReviewPlan, blockedGaps, involvedFromOrigin, parentAcsOf, planReview } from './resolution-review.ts';
 
 export interface LaneTask {
   id: string;
   tags: string[];
   /** The task's acceptance criteria; a resolution review is judged against these. */
   acs?: string[];
+  /** Parent task id; with `covers`, the parent ACs this task's work covers. */
+  parent?: string;
+  covers?: { ac: number; text: string }[];
+  /** Recorded proof per AC (1-based): the check that proved it and the paths of the code it covers. */
+  proofs?: { ac: number; check?: string; files: string[] }[];
 }
 
 /** What the weaver is handed: every task whose change meets in the conflict, and the space to resolve in. */
@@ -60,6 +66,8 @@ export interface LaneResult {
   held?: boolean;
   /** Hand-back broke without naming a conflict: parallel went off and a repair task was filed. */
   handBackFailed?: boolean;
+  /** Parent ACs that lost coverage because the resolution review reopened the child covering them. */
+  uncovered?: AcRef[];
 }
 
 /** Order of lanes: task -> validate -> weave. Weave exists only with a passing recipe. */
@@ -86,7 +94,9 @@ export interface RunLanesOptions {
    */
   weave?: (req: WeaveRequest) => Promise<void>;
   /** Validate lane for a resolution: one review, judged against the ACs of all `tasks`. Never the weaver. */
-  reviewResolution?: (req: { tasks: LaneTask[]; space: string }) => Promise<ResolutionVerdict>;
+  reviewResolution?: (req: { tasks: LaneTask[]; space: string; plan: ReviewPlan }) => Promise<ResolutionVerdict>;
+  /** Told when a reopened child leaves parent ACs it covered without coverage: the parent waits on it again. */
+  onCoverageLost?: (lost: { parent: string; child: string; acs: AcRef[] }) => void;
   /** Tracker a verdict's `ask` is filed in (lane_question table), linked to every involved task. */
   questions?: Surreal;
   /** Files the repair task after a hand-back failure; returns its id. */
@@ -213,15 +223,23 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   /** Runs inside the weave lane: weaver resolves, ONE review per try against every involved task. */
   const weaveConflict = async (task: LaneTask, space: string, since: number) => {
     const src = opts.projectDir;
-    const tasks = [...landed.slice(since), task];
+    const candidates = [...landed.slice(since), task];
     const paths = runStep(isolated!.conflict, space, src).out.trim();
     let gaps: string[] | undefined;
     for (let reviews = 1; ; reviews++) {
-      await opts.weave!({ tasks, space, paths, ...(gaps ? { gaps } : {}) });
+      await opts.weave!({ tasks: candidates, space, paths, ...(gaps ? { gaps } : {}) });
+      // Involved = tasks whose landed code the resolution rewrites (recipe `origin`), not a guess.
+      const tasks = isolated!.origin ? involvedFromOrigin(runStep(isolated!.origin, space, src).out, landed, task) : candidates;
+      // Touched = paths the resolved space still changes against the source.
+      const changed = runStep(isolated!.conflict, space, src).out.split('\n').map(p => p.trim()).filter(Boolean);
+      const plan = planReview(tasks, task, changed, check => runStep(`cd "$GUIDE_SPACE" && ${check}`, space, src).ok);
       emit('validate', task.id, 'start');
-      const v = await opts.reviewResolution!({ tasks, space });
+      const v = await opts.reviewResolution!({ tasks, space, plan });
       emit('validate', task.id, 'end');
       const resolution = { involved: tasks.map(t => t.id), reviews };
+      // A touched AC no test covers blocks acceptance: the resolution goes back to the weaver.
+      const blocked = blockedGaps(plan);
+      if (v.accept && blocked.length) v.accept = false, v.gaps = [...(v.gaps ?? []), ...blocked];
       if (v.accept) {
         const r = runStep(isolated!.contribute, space, src);
         if (r.ok || reviews >= maxAttempts) return { ...r, resolution, reopened: false };
@@ -240,7 +258,11 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
           if (peer) peer.reopened = true;
         }
         opts.onReopen?.(v.incompatible);
-        return { ok: false, out: '', resolution, reopened: v.incompatible === task.id };
+        // The reopened task's parent ACs lose the coverage it gave them: the parent waits on it again.
+        const broken = tasks.find(t => t.id === v.incompatible);
+        const uncovered = broken ? parentAcsOf(broken) : [];
+        if (broken?.parent && uncovered.length) opts.onCoverageLost?.({ parent: broken.parent, child: broken.id, acs: uncovered });
+        return { ok: false, out: '', resolution, reopened: v.incompatible === task.id, uncovered };
       }
       if (reviews >= maxAttempts) return { ok: false, out: '', resolution, reopened: false };
       gaps = v.gaps ?? [];
@@ -317,6 +339,8 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       if (c.resolution) {
         const result = verdict({ id: task.id, cwd: space }, approved);
         result.resolution = c.resolution;
+        const uncovered = (c as { uncovered?: AcRef[] }).uncovered;
+        if (uncovered?.length) result.uncovered = uncovered;
         if (c.held) result.held = true;
         else if (c.reopened) result.reopened = true;
         else if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
