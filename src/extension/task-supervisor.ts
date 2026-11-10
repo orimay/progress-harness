@@ -71,6 +71,7 @@ import { RecordId, type Surreal } from 'surrealdb';
 import type { WorkerFootprint } from './agent-runtime.ts';
 import type { AdoptedRun, WorkerClaim } from './worker-registry.ts';
 import { msOf, type TaskRecord } from '../tracker/db/schema.ts';
+import type { ParallelView } from '../shared/protocol.ts';
 import {
   getTask,
   hasOpenQuestion,
@@ -268,6 +269,8 @@ export interface TaskSupervisorDeps {
 }
 
 export interface TaskSupervisor {
+  /** Task lanes running now and the weave lane's state; `lanes` = how many may run at once. */
+  parallelView(): { lanes: number } & Pick<ParallelView, 'taskLanes' | 'weave'>;
   /** Attach the live subscription and serve whatever is already servable. Idempotent. */
   start: () => void;
   /**
@@ -1107,6 +1110,17 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   };
 
   return {
+    /** The board's view of parallel lanes: task lanes running now and the weave lane. */
+    parallelView: () => ({
+      lanes,
+      taskLanes: [...running.entries()].map(([taskId, t]) => ({ taskId, ...(t.summary && { summary: t.summary }) })),
+      weave: {
+        queue: [...weaveLane.queue],
+        ...(weaveLane.current && { current: { ...weaveLane.current } }),
+        held: [...weaveLane.held],
+        ...(weaveLane.question && { question: weaveLane.question }),
+      },
+    }),
     start: () => {
       if (started) return;
       started = true;

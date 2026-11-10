@@ -17,6 +17,7 @@ import {
   type HostMessage,
   LanePhase,
   type LaneState,
+  type ParallelView,
   type LaneSupervision,
   type ModelChoice,
   NotificationKind,
@@ -166,6 +167,7 @@ import {
 import { type HarnessContext, type WorkerAssignment, type WorkerResult, type WorkerUpdate } from './harness.ts';
 import { runAdoptedWorker, runWorker } from './harness.ts';
 import { type AgentRun, makeResolutionReviewer, makeWeaver } from './weave-review.ts';
+import { parallelStatus } from '../engine/parallel-guard.ts';
 import { findingContext } from './finding-worker.ts';
 import { startHeartbeat } from './host-heartbeat.ts';
 import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
@@ -6238,6 +6240,18 @@ async function boundedPush(): Promise<void> {
  * (a task being `in_progress` says nothing about whether this window's lane is able to serve one).
  * The user's pause wins over both phases, because when it is on neither lane is attached at all.
  */
+/** Parallel lanes for the board: ON while the task supervisor runs more than one lane. */
+function parallelView(s: FolderSession): ParallelView {
+  const v = s.taskSupervisor?.parallelView();
+  const impossible = parallelStatus(s.root).impossible;
+  return {
+    on: (v?.lanes ?? 1) > 1,
+    ...(impossible && { impossible }),
+    taskLanes: v?.taskLanes ?? [],
+    weave: v?.weave ?? { queue: [], held: [] },
+  };
+}
+
 function laneState(
   s: FolderSession,
   waitingAgent: null | string,
@@ -6270,6 +6284,7 @@ function laneState(
     triage,
     validate,
     validatePending: s.validateSupervisor?.pending() ?? 0,
+    parallel: parallelView(s),
     // Only for a lane that IS held: a stale reason next to a running lane would be worse than none.
     laneReason: {
       ...(task !== LanePhase.working && laneReasons.task ? { task: laneReasons.task } : {}),

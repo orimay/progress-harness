@@ -1975,6 +1975,12 @@ export interface LaneState {
    */
   laneReason?: { task?: string; triage?: string; validate?: string };
   /**
+   * PARALLEL TASK LANES. ON: each task lane with its task, and the weave lane that lands their
+   * changes one at a time. OFF: the board shows the single task lane, plus why parallel cannot
+   * work here when an impossible-verdict holds. Absent = folder has no parallel state (reads OFF).
+   */
+  parallel?: ParallelView;
+  /**
    * ACCOUNTS OUT OF BUDGET RIGHT NOW, soonest reset first — empty/absent when none are.
    *
    * On the board this is not an error: it is a clock. A capped account is coming back at a stated
@@ -2018,5 +2024,24 @@ export interface LaneState {
     taskSummary: null | string;
     resuming?: boolean;
     messages: number;
+  };
+}
+
+/** See `LaneState.parallel`. */
+export interface ParallelView {
+  on: boolean;
+  /** Reason recorded that parallel cannot work in this project. */
+  impossible?: string;
+  /** One entry per task lane running now. */
+  taskLanes: { taskId: string; summary?: string }[];
+  weave: {
+    /** Tasks waiting to land, oldest first. */
+    queue: string[];
+    /** Task the weave lane is on: a clean landing, or a conflict being resolved and reviewed. */
+    current?: { taskId: string; kind: 'landing' | 'resolution' };
+    /** Tasks held on a user question. */
+    held: string[];
+    /** The question holding them. */
+    question?: { ask: string; tasks: string[] };
   };
 }

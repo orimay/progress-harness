@@ -115,6 +115,13 @@ export interface RunLanesOptions {
 export class WeaveLane {
   tail: Promise<unknown> = Promise.resolve();
   readonly landed: LaneTask[] = [];
+  /** Tasks waiting for their landing turn, oldest first — what the board shows as the queue. */
+  readonly queue: string[] = [];
+  /** Task the weave lane is on now: a clean landing, or a conflict being resolved. */
+  current?: { taskId: string; kind: 'landing' | 'resolution' };
+  /** Tasks held on a user question, and that question. */
+  readonly held: string[] = [];
+  question?: { ask: string; tasks: string[] };
 }
 
 const LANE_PREFIX = 'guide-lane-';
@@ -211,8 +218,17 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
     approved === undefined ? r : { ...r, approved, validations: validations.get(r.id) };
   // Weave lane: one landing at a time; it only writes the source, never another lane's space.
   const lane = opts.weaveLane ?? new WeaveLane();
-  const serial = <T>(fn: () => T): Promise<T> => {
-    const next = lane.tail.then(fn);
+  const serial = <T>(id: string, fn: () => T): Promise<Awaited<T>> => {
+    lane.queue.push(id);
+    const next = lane.tail.then(async (): Promise<Awaited<T>> => {
+      lane.queue.splice(lane.queue.indexOf(id), 1);
+      lane.current = { taskId: id, kind: 'landing' };
+      try {
+        return await fn();
+      } finally {
+        lane.current = undefined;
+      }
+    });
     lane.tail = next.catch(() => undefined);
     return next;
   };
@@ -225,6 +241,7 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
     const src = opts.projectDir;
     const candidates = [...landed.slice(since), task];
     const paths = runStep(isolated!.conflict, space, src).out.trim();
+    lane.current = { taskId: task.id, kind: 'resolution' };
     let gaps: string[] | undefined;
     for (let reviews = 1; ; reviews++) {
       await opts.weave!({ tasks: candidates, space, paths, ...(gaps ? { gaps } : {}) });
@@ -249,6 +266,8 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       if (v.ask) {
         const ids = tasks.map(t => t.id);
         if (opts.questions) await addLaneQuestion(opts.questions, { ask: v.ask, tasks: ids });
+        lane.held.push(...ids.filter(id => !lane.held.includes(id)));
+        lane.question = { ask: v.ask, tasks: ids };
         for (const peer of results) if (ids.includes(peer.id)) peer.held = true;
         return { ok: false, out: '', resolution, reopened: false, held: true };
       }
@@ -299,7 +318,7 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
         return;
       }
       // A refused land leaves the source as it was; the task reruns from the source as it is now.
-      const c = await serial(() => {
+      const c = await serial(task.id, () => {
         emit('weave', task.id, 'start');
         // Clean landing: affected checks rerun in the space first; red = the change does not land.
         if (isolated.rerun) {

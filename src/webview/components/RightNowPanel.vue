@@ -450,6 +450,7 @@
   /** One row per lane, carrying what the lane is for, what it is doing, and who is doing it. */
   /** The one split of the running workers into rows — see `laneAgents`. */
   const painted = computed(() => laneAgents(props.agents));
+  const parallel = computed(() => props.lane.parallel);
 
   const lanes = computed(() =>
     LANE_COPY.map(copy => {
@@ -1062,6 +1063,78 @@
           no worker running in this lane
         </div>
       </div>
+    </div>
+
+    <!-- PARALLEL TASK LANES: each running task lane with its task, then the weave lane that lands
+         their changes one at a time. OFF: the single lane above stands, plus why parallel is off
+         when an impossible-verdict holds. -->
+    <div
+      v-if="parallel?.on || parallel?.impossible"
+      :class="ui.lanes()"
+    >
+      <div
+        data-parallel-mode
+        :class="ui.does()"
+      >
+        <template v-if="parallel.on">Parallel on: {{ parallel.taskLanes.length }} task lane(s) at once.</template>
+        <template v-else>Parallel off — it cannot work here: {{ parallel.impossible }}</template>
+      </div>
+      <template v-if="parallel.on">
+        <div
+          v-for="(t, i) in parallel.taskLanes"
+          :key="t.taskId"
+          :data-task-lane="t.taskId"
+          :class="ui.lane()"
+        >
+          <div :class="ui.laneHead()">
+            <span :class="ui.laneLabel()">Task lane {{ i + 1 }}</span>
+            <span :class="ui.does()">{{ t.taskId }}{{ t.summary ? ` · ${t.summary}` : '' }}</span>
+          </div>
+        </div>
+        <div
+          data-weave-lane
+          :class="ui.lane()"
+        >
+          <div :class="ui.laneHead()">
+            <span
+              :class="ui.laneLabel()"
+              title="Lands each finished change into the project one at a time; resolves and reviews a conflicting one first."
+              >Weave lane</span
+            >
+          </div>
+          <div
+            data-weave="current"
+            :class="ui.does()"
+          >
+            <template v-if="parallel.weave.current"
+              >{{ parallel.weave.current.kind === 'resolution' ? 'Resolving conflict of' : 'Landing' }}
+              {{ parallel.weave.current.taskId }}</template
+            >
+            <template v-else>Nothing landing now</template>
+          </div>
+          <div
+            data-weave="queue"
+            :class="ui.does()"
+          >
+            Waiting to land:
+            {{ parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'queue empty' }}
+          </div>
+          <div
+            v-if="parallel.weave.held.length"
+            data-weave="held"
+            :class="ui.does()"
+          >
+            Held on your answer: {{ parallel.weave.held.join(', ') }}
+          </div>
+          <div
+            v-if="parallel.weave.question"
+            data-weave="question"
+            :class="ui.does()"
+          >
+            Question: {{ parallel.weave.question.ask }} ({{ parallel.weave.question.tasks.join(', ') }})
+          </div>
+        </div>
+      </template>
     </div>
 
     <div
