@@ -14,6 +14,8 @@ export const STATE_PATH = join('.guide', 'parallel-state.json');
 export interface ParallelState {
   parallel: boolean;
   repairTask?: string;
+  /** Research task the router filed to decide whether parallel can work here. */
+  researchTask?: string;
   evidence?: string;
   impossible?: { reason: string; recipe: string; projectKey: string };
   history: { at: string; reason: string; recipe: IsolationRecipe }[];
@@ -93,11 +95,22 @@ export function tryRepair(dir: string, projectKey: string): { parallel: boolean;
   }
   const t = selfTest(recipe);
   if (!t.ok) return { parallel: s.parallel, retried: true, failure: t.failure };
-  save(dir, { history: s.history, parallel: true, setupCostMs: t.setupCostMs, setupCostAt: new Date().toISOString() });
+  save(dir, { history: s.history, researchTask: s.researchTask, parallel: true, setupCostMs: t.setupCostMs, setupCostAt: new Date().toISOString() });
   return { parallel: true, retried: true };
 }
 
-export function recordImpossible(dir: string, reason: string, projectKey: string): void {
+/** Keeps the id of the research task the router filed. */
+export function recordResearchTask(dir: string, id: string): void {
+  save(dir, { ...load(dir), researchTask: id });
+}
+
+/** `tried`: the recipe the verdict was judged on, kept as-is (no self-test). */
+export function recordImpossible(dir: string, reason: string, projectKey: string, tried?: IsolationRecipe): void {
+  if (tried !== undefined) {
+    const f = join(dir, RECIPE_PATH);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, JSON.stringify(tried));
+  }
   const s = load(dir);
   s.impossible = { reason, recipe: recipeText(dir), projectKey };
   save(dir, s);

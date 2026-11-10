@@ -2,8 +2,12 @@
  * `parallel` page: the repair task's entry to the parallel guard. Read mode, re-run self-test to
  * switch it back on, record why it cannot work here, or edit the isolation recipe under self-test.
  */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Surreal } from 'surrealdb';
 import { type IsolationRecipe, loadRecipe } from '../engine/isolation-recipe.ts';
-import { editRecipe, parallelStatus, recordImpossible, tryRepair } from '../engine/parallel-guard.ts';
+import { editRecipe, parallelStatus, recordImpossible, recordResearchTask, tryRepair } from '../engine/parallel-guard.ts';
+import { insertTask } from './db/tasks.ts';
 
 export interface ParallelPageInput {
   repair?: boolean;
@@ -18,12 +22,12 @@ export const PARALLEL_HELP =
   'PARALLEL = task lanes in own spaces, made and handed back by isolation recipe. Broken hand-back switches it off and files repair task.\n' +
   'READ: {"page":"parallel"} → on/off, evidence, repair task, impossible-verdict, recipe history.\n' +
   'REPAIR: {"page":"parallel","repair":true,"project":"<what you judged>"} → runs recipe self-test; pass = parallel on.\n' +
-  'IMPOSSIBLE: {"page":"parallel","impossible":"<why>","project":"<what you judged>"} → shown, self-test not retried until recipe or project changes.\n' +
+  'IMPOSSIBLE: {"page":"parallel","impossible":"<why>","project":"<what you judged>","recipe":<recipe you tried>} → tried recipe kept, verdict shown, self-test not retried until recipe or project changes.\n' +
   'EDIT: {"page":"parallel","recipe":<body>,"reason":"<why>"} → applied only when its self-test passes; reason kept in history.';
 
 export function runParallelPage(root: string, s: ParallelPageInput): number {
   const project = s.project ?? '';
-  if (s.recipe !== undefined) {
+  if (s.recipe !== undefined && s.impossible === undefined) {
     if (!s.reason?.trim()) return fail('"reason" missing: every recipe edit records why.');
     const r = editRecipe(root, s.recipe as IsolationRecipe, s.reason.trim());
     if (!r.ok) return fail(`recipe edit refused: self-test failed — ${r.failure}`);
@@ -32,7 +36,7 @@ export function runParallelPage(root: string, s: ParallelPageInput): number {
   }
   if (s.impossible !== undefined) {
     if (!s.impossible.trim()) return fail('"impossible" needs the reason parallel cannot work here.');
-    recordImpossible(root, s.impossible.trim(), project);
+    recordImpossible(root, s.impossible.trim(), project, s.recipe as IsolationRecipe | undefined);
     console.log('✓ impossible-verdict recorded; self-test is not retried until recipe or project changes.');
     return 0;
   }
@@ -44,9 +48,8 @@ export function runParallelPage(root: string, s: ParallelPageInput): number {
     return 0;
   }
   const st = parallelStatus(root, s.project);
-  // On only after a passing self-test on a readable recipe; guard off or verdict keeps it off.
   const recipe = loadRecipe(root);
-  const on = st.parallel && !st.impossible && typeof recipe !== 'string' && st.setupCostMs !== undefined;
+  const on = parallelOn(root, s.project);
   const lines = [`parallel: ${on ? 'on' : 'off'}`];
   if (typeof recipe === 'string') lines.push(`recipe: ${recipe}`);
   if (st.setupCostMs !== undefined) lines.push(`setup cost per space: ${Math.round(st.setupCostMs)} ms (measured ${st.setupCostAt})`);
@@ -56,6 +59,38 @@ export function runParallelPage(root: string, s: ParallelPageInput): number {
   for (const h of st.history) lines.push(`recipe edit ${h.at}: ${h.reason}`);
   console.log(lines.join('\n'));
   return 0;
+}
+
+/** On only after a passing self-test on a readable recipe; guard off or verdict keeps it off. */
+function parallelOn(root: string, project?: string): boolean {
+  const st = parallelStatus(root, project);
+  return st.parallel && !st.impossible && typeof loadRecipe(root) !== 'string' && st.setupCostMs !== undefined;
+}
+
+/**
+ * Router hook: in a tracker project (has `.guide`) with parallel off and no impossible-verdict,
+ * files one research task deciding whether parallel can work here. Not refiled while it is live.
+ */
+export async function ensureParallelResearch(db: Surreal, root: string): Promise<void> {
+  if (!existsSync(join(root, '.guide')) || parallelOn(root)) return;
+  const st = parallelStatus(root);
+  if (st.impossible) return;
+  if (st.researchTask) {
+    const [rows] = await db.query<[{ state: string }[]]>('SELECT state FROM type::record($id)', { id: st.researchTask });
+    const state = rows?.[0]?.state;
+    if (state && state !== 'done' && state !== 'archived') return;
+  }
+  const row = await insertTask(db, {
+    summary: 'Decide whether parallel lanes can work in this project',
+    title:
+      'Parallel lanes are off here. Find out whether task lanes can each get own space and hand work back safely.\n\n' +
+      'Write isolation recipe for this project and test it: {"help":"parallel"}.\n' +
+      '- Works: EDIT page with recipe and reason (kept in history), then REPAIR page — self-test passes, parallel on.\n' +
+      '- Cannot work: IMPOSSIBLE page with why and the recipe you tried. Not asked again until recipe or project changes.',
+    verify: 'Parallel page reads on, or an impossible-verdict is recorded; recipe for the check is stored either way.',
+    tags: ['parallel'],
+  });
+  recordResearchTask(root, String(row.id));
 }
 
 function fail(msg: string): number {

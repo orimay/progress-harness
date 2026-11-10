@@ -31,7 +31,7 @@ import {
 import { loadRecipes } from './recipes/store.ts';
 import { runIngestPage } from './recipes/ingest.ts';
 import { runLearnPage, runRecipePage } from './recipes/pages.ts';
-import { PARALLEL_HELP, type ParallelPageInput, runParallelPage } from './parallel-page.ts';
+import { ensureParallelResearch, PARALLEL_HELP, type ParallelPageInput, runParallelPage } from './parallel-page.ts';
 import { CLI } from './cli-env.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
@@ -15332,6 +15332,7 @@ const NEXT_DISPATCHABLE: EffectiveTaskState[] = ['in_progress', 'open', 'feedbac
  */
 async function runNext(db: Surreal, state: StepState): Promise<number> {
   const lane = state.role ? { role: state.role } : {};
+  await ensureParallelResearch(db, stepProjectRoot());
   // The LIVE rows — every candidate this page can possibly serve, and the only rows its none-line
   // counts (`effectiveState` passes `done`/`archived` straight through, so a terminal row is never
   // `blocked` or `questions`). The filter is spelled positively because `!=` cannot use the
@@ -15611,6 +15612,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
   if (active && !hasOpenQuestion(active)) {
     return renderWorkPage(db, active, state, lane);
   }
+  await ensureParallelResearch(db, stepProjectRoot());
   const next = await nextLeaf(db);
   if (next) {
     const sid = shortId(next.id);
