@@ -1692,6 +1692,16 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS value      ON setting TYPE string;
   DEFINE FIELD IF NOT EXISTS updated_at ON setting TYPE datetime VALUE time::now();
 
+  -- A call only the user can make that came out of the lanes (db/lane-questions.ts): linked to 0..N
+  -- tasks by record reference, zero valid. While unanswered it holds the landing of exactly the
+  -- linked tasks; the answer releases them.
+  DEFINE TABLE IF NOT EXISTS lane_question SCHEMAFULL;
+  DEFINE FIELD IF NOT EXISTS ask         ON lane_question TYPE string;
+  DEFINE FIELD IF NOT EXISTS tasks       ON lane_question TYPE array<record<task>> DEFAULT [];
+  DEFINE FIELD IF NOT EXISTS answer      ON lane_question TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS answered_at ON lane_question TYPE option<datetime>;
+  DEFINE FIELD OVERWRITE     created_at  ON lane_question TYPE datetime VALUE $before OR $value OR time::now();
+
   -- Skills agents are offered, tagged once per content hash (db/skills.ts), one row per skill:
   -- skill:<name>. tags NONE = not tagged for this hash yet; the host's next sync tags it.
   DEFINE TABLE IF NOT EXISTS skill SCHEMAFULL;

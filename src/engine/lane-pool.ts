@@ -10,6 +10,8 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Surreal } from 'surrealdb';
+import { addLaneQuestion } from '../tracker/db/lane-questions.ts';
 import { laneCapacity, loadRecipe, runStep } from './isolation-recipe.ts';
 import { reportHandBackFailure } from './parallel-guard.ts';
 
@@ -37,22 +39,6 @@ export interface ResolutionVerdict {
   incompatible?: string;
   /** A call only the user can make: one question goes out, linked to every involved task, and holds them. */
   ask?: string;
-}
-
-/** A question for the user, linked to 0..N tasks by id. */
-export interface LaneQuestion {
-  ask: string;
-  tasks: string[];
-}
-
-export class QuestionStore {
-  private readonly items: LaneQuestion[] = [];
-  add(q: LaneQuestion): void {
-    this.items.push({ ask: q.ask, tasks: [...q.tasks] });
-  }
-  list(): LaneQuestion[] {
-    return this.items.map(q => ({ ask: q.ask, tasks: [...q.tasks] }));
-  }
 }
 
 export interface LaneResult {
@@ -101,8 +87,8 @@ export interface RunLanesOptions {
   weave?: (req: WeaveRequest) => Promise<void>;
   /** Validate lane for a resolution: one review, judged against the ACs of all `tasks`. Never the weaver. */
   reviewResolution?: (req: { tasks: LaneTask[]; space: string }) => Promise<ResolutionVerdict>;
-  /** Where a verdict's `ask` is filed. */
-  questions?: QuestionStore;
+  /** Tracker a verdict's `ask` is filed in (lane_question table), linked to every involved task. */
+  questions?: Surreal;
   /** Files the repair task after a hand-back failure; returns its id. */
   fileRepairTask?: (t: { summary: string; ask: string }) => string | Promise<string>;
   /** Shared landing queue and landed list; default: one private to this call. */
@@ -213,7 +199,7 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       }
       if (v.ask) {
         const ids = tasks.map(t => t.id);
-        opts.questions?.add({ ask: v.ask, tasks: ids });
+        if (opts.questions) await addLaneQuestion(opts.questions, { ask: v.ask, tasks: ids });
         for (const peer of results) if (ids.includes(peer.id)) peer.held = true;
         return { ok: false, out: '', resolution, reopened: false, held: true };
       }
