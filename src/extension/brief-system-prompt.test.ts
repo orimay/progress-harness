@@ -134,7 +134,7 @@ describe('a criterion about the product is proven in the running product', () =>
     const v = await spawn(claude, 'validate', 'task:ddd444');
     expect(v.system).toContain("ASSUME THE WORKER IS WRONG");
     expect(v.system).toContain('Tried hard and could not = satisfied, approve.');
-    expect(v.system).toContain('Do not stop at the happy path');
+    expect(v.system).toContain('it may be broken too, but do not stop at the happy path');
     expect(v.system).toContain('"acceptedBy"');
     expect(v.system).toContain('"request"');
     expect(v.system).toContain('A test file is "spec", never "run"');
