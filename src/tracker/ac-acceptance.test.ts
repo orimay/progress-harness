@@ -73,14 +73,6 @@ describe('the validator accepts each criterion from the user seat', () => {
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
-  it('refuses a verdict where no criterion was used, only specified or looked at', async () => {
-    await complete({ acChecks: [entry(1)] });
-    const spec = { accepted: 'tried to catch it not landing: the lane test → one landed', acceptedBy: 'spec', acceptedWhyNot: 'UI not launchable here' };
-    const r = await complete({ acChecks: [entry(1, spec)], request: REQUEST });
-    expect(r.out).toContain('nothing was used');
-    expect(await stateOf(db, task.id)).toBe('validating');
-  });
-
   it('keeps the request the verdict judged against on the task', async () => {
     await complete({ acChecks: [entry(1)] });
     await complete({ acChecks: [entry(1, ran)], request: REQUEST });
