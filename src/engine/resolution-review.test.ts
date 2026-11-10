@@ -10,28 +10,25 @@ import { useTestTimeout } from './test-timeout.ts';
 
 useTestTimeout();
 
-const ID = '-c user.name=t -c user.email=t@t';
-/** Git worktrees as lane spaces; `origin` blames the source lines the space's change rewrites. */
-const GIT = {
-  setup: `cd "$GUIDE_SOURCE" && { [ -d .git ] || { git init -q -b main && git add -A && git ${ID} commit -qm base; }; } && git worktree add -q --detach "$GUIDE_SPACE" main`,
-  contribute: `cd "$GUIDE_SPACE" && git add -A && { git diff --cached --quiet || git ${ID} commit -qm lane; } && cd "$GUIDE_SOURCE" && git merge -q --ff-only "$(git -C "$GUIDE_SPACE" rev-parse HEAD)"`,
-  conflict: 'cd "$GUIDE_SPACE" && git diff --name-only main',
-  teardown: 'git -C "$GUIDE_SOURCE" worktree remove --force "$GUIDE_SPACE"',
-  origin:
-    'cd "$GUIDE_SPACE" && git diff -U0 main HEAD | awk \'/^--- a\\//{f=substr($0,7)} /^@@/{split(substr($2,2),a,","); n=(a[2]=="")?1:a[2]; if(n>0) print f, a[1], n}\' | while read f s n; do git blame -l -s -L "$s,+$n" main -- "$f" | cut -c1-40; done | sort -u | while read c; do git log -1 --format=%s "$c"; done',
-};
+/**
+ * Lane spaces from a version-control recipe kept as data outside src/; `origin` blames the source
+ * lines the space's change rewrites. `vcs` is the command prefix the test drives the repo with.
+ */
+const { vcs: VCS, ...RECIPE } = JSON.parse(
+  readFileSync(join(__dirname, '..', '..', 'scripts', 'resolution-review', 'recipe.json'), 'utf8'),
+) as Record<string, string>;
 
-const git = (cwd: string, cmd: string) => execSync(`git ${ID} ${cmd}`, { cwd, stdio: 'pipe' }).toString();
+const vcs = (cwd: string, cmd: string) => execSync(`${VCS} ${cmd}`, { cwd, stdio: 'pipe' }).toString();
 
 function repo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'resolution-review-'));
   writeFileSync(join(dir, 'f.txt'), '1\n2\n3\n4\n5\n6\n');
   writeFileSync(join(dir, 'h.txt'), 'h\n');
-  git(dir, 'init -q -b main');
-  git(dir, 'add -A');
-  git(dir, 'commit -qm base');
+  vcs(dir, 'init -q -b main');
+  vcs(dir, 'add -A');
+  vcs(dir, 'commit -qm base');
   mkdirSync(join(dir, '.guide'));
-  writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(GIT));
+  writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(RECIPE));
   return dir;
 }
 
@@ -69,7 +66,7 @@ async function scenario(o: {
       if (t.id === 'tl') l[4] = 'L';
       if (t.id === 'ti') for (const i of [1, 2, 3, 4]) l[i] = 'I';
     });
-    git(cwd, `commit -qam ${t.id}`);
+    vcs(cwd, `commit -qam ${t.id}`);
   };
   let landedAll!: () => void;
   const others = new Promise<void>(r => (landedAll = r));
@@ -82,9 +79,9 @@ async function scenario(o: {
     spawn: async (t, cwd) => { await others; await spawn(t, cwd); },
     weave: async req => {
       weaves.push(req.gaps);
-      git(req.space, 'reset -q --hard main');
+      vcs(req.space, 'reset -q --hard main');
       setLine(req.space, 'f.txt', l => { l[1] = 'C I'; l[2] = 'I'; l[3] = 'I'; l[4] = 'L I'; });
-      git(req.space, 'commit -qam ti-resolved');
+      vcs(req.space, 'commit -qam ti-resolved');
     },
     reviewResolution: async req => {
       reviews.push({ ids: req.tasks.map(t => t.id), plan: req.plan });

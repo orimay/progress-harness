@@ -1,0 +1,8 @@
+{
+  "setup": "cd \"$GUIDE_SOURCE\" && { [ -d .git ] || { git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -qm base; }; } && git worktree add -q --detach \"$GUIDE_SPACE\" main",
+  "contribute": "cd \"$GUIDE_SPACE\" && git add -A && { git diff --cached --quiet || git -c user.name=t -c user.email=t@t commit -qm lane; } && cd \"$GUIDE_SOURCE\" && git merge -q --ff-only \"$(git -C \"$GUIDE_SPACE\" rev-parse HEAD)\"",
+  "conflict": "cd \"$GUIDE_SPACE\" && git diff --name-only main",
+  "teardown": "git -C \"$GUIDE_SOURCE\" worktree remove --force \"$GUIDE_SPACE\"",
+  "origin": "cd \"$GUIDE_SPACE\" && git diff -U0 main HEAD | awk '/^--- a\\//{f=substr($0,7)} /^@@/{split(substr($2,2),a,\",\"); n=(a[2]==\"\")?1:a[2]; if(n>0) print f, a[1], n}' | while read f s n; do git blame -l -s -L \"$s,+$n\" main -- \"$f\" | cut -c1-40; done | sort -u | while read c; do git log -1 --format=%s \"$c\"; done",
+  "vcs": "git -c user.name=t -c user.email=t@t"
+}

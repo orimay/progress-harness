@@ -11,7 +11,7 @@ describe('laneTaskOf', () => {
       parent: 'task:p' as never,
       acs: ['a', 'b', 'c'],
       ac_checks: [
-        { ac: 1, checked: 'npx vitest run src/engine/lane-pool.test.ts', result: '5 passed', reachedFrom: 'src/extension/index.ts → createTaskSupervisor' },
+        { ac: 1, checked: 'run-check src/engine/lane-pool.test.ts', result: '5 passed', reachedFrom: 'src/extension/index.ts → createTaskSupervisor' },
         { ac: 2, checked: 'read src/x.ts:1-5', result: 'ok', exception: 2 },
         { ac: 3, checked: 'looked', result: 'fine', judgement: 'wording' },
       ],
@@ -32,7 +32,7 @@ describe('laneTaskOf', () => {
     expect(t.proofs).toHaveLength(3);
     expect(t.proofs![0]).toEqual({
       ac: 1,
-      check: 'npx vitest run src/engine/lane-pool.test.ts',
+      check: 'run-check src/engine/lane-pool.test.ts',
       files: ['src/engine/lane-pool.test.ts', 'src/extension/index.ts'],
     });
     // A read or a judgement is no rerunnable check: a touched AC then blocks.
