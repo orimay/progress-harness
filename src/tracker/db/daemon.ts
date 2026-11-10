@@ -16,7 +16,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Surreal } from 'surrealdb';
 import { SEED } from '../recipes/seed.ts';
-import { retryOnConflict } from './conflict.ts';
+import { retryConflictingQueries, retryOnConflict } from './conflict.ts';
 import { ensureGuideDir } from './guide-dir.ts';
 import { readOrCreateNamespace, readRecordedPort, writeRecordedPort } from './project-registry.ts';
 import { applySchema } from './schema.ts';
@@ -1571,6 +1571,7 @@ export async function connectDb(root: string): Promise<Surreal> {
   if (!db) throw new Error(connectFailureMessage(port, await daemonAnswers(port)));
   await db.signin({ username: 'root', password: 'root' });
   keepRootAuth(db);
+  retryConflictingQueries(db);
   await db.use({ namespace, database: DB_NAME });
   readTagNames(db);
   noteOpenedConnection(root, port, namespace);

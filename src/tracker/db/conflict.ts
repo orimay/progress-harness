@@ -67,3 +67,34 @@ export async function retryOnConflict<T>(operation: () => Promise<T>): Promise<T
     }
   }
 }
+
+/**
+ * Can this query be re-sent after it lost a conflict without applying anything twice? Each
+ * statement of a bare multi-statement query is its own transaction, so earlier ones may already
+ * have landed; one statement, or one BEGIN…COMMIT block, rolls back whole. Any `;` short of the
+ * end counts as a second statement, even inside a string — a missed retry is safe, a double write
+ * is not.
+ */
+export function replaySafe(sql: string): boolean {
+  const text = sql.trim().replace(/;\s*$/, '');
+  if (/^BEGIN\b/i.test(text)) return /\bCOMMIT(\s+TRANSACTION)?$/i.test(text) && text.match(/\bCOMMIT\b/gi)?.length === 1;
+  return !text.includes(';');
+}
+
+/**
+ * Make every replay-safe query on `db` re-send itself on the engine's retryable conflict, the way
+ * connect already does for the schema batch. A page write used to fail outright with the engine's
+ * `Transaction conflict … can be retried` whenever another lane wrote at the same moment.
+ * The predicate is ours, by message: the driver's own matches only 3.1.0+ servers.
+ */
+export function retryConflictingQueries<D extends { query: (...args: never[]) => unknown }>(db: D): D {
+  const query = db.query.bind(db) as (q: unknown, b?: unknown) => { retry: (o: object) => unknown };
+  db.query = ((q: unknown, b?: unknown) => {
+    const sent = query(q, b);
+    const text = typeof q === 'string' ? q : (q as { query: string }).query;
+    return replaySafe(text)
+      ? sent.retry({ attempts: CONFLICT_RETRY_BACKOFF_MS.length, retryDelay: 25, retryDelayMax: 350, retryDelayMultiplier: 2, retryDelayJitter: 0.5, retryable: isRetryableConflict })
+      : sent;
+  }) as unknown as D['query'];
+  return db;
+}
