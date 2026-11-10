@@ -64,6 +64,8 @@ describe('complete carrying acknowledgeReview and acChecks, heavy slot held else
     env('GUIDE_PROJECT_ROOT', root);
     env('GUIDE_HEAVY_SLOT_DIR', slots);
     env('GUIDE_HEAVY_SLOT_HELD', undefined);
+    // A worker shell running this test carries its own run's state; the step under test must not read it.
+    for (const k of ['GUIDE_CONTEXT_FILE', 'GUIDE_TASK_ID', 'GUIDE_STEP_LOG', 'GUIDE_LANE_RULES', 'GUIDE_DB_DIR']) env(k, undefined);
     env('GUIDE_HEAVY_SLOT_WAIT_MS', '500');
     env('PATH', `${bin}:${process.env.PATH}`);
     ({ db } = await createMemDb());
