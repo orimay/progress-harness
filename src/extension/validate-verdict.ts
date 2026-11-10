@@ -12,7 +12,7 @@ const cut = (text: string): string => (text.length > PART_MAX ? `${text.slice(0,
  * per-criterion checks behind it are on the row; this says them.
  */
 export function describeVerdict(
-  task: null | (Pick<TaskRecord, 'state'> & Partial<Pick<TaskRecord, 'validated_acs' | 'ac_checks'>> & {
+  task: null | (Pick<TaskRecord, 'state'> & Partial<Pick<TaskRecord, 'validated_acs' | 'ac_checks' | 'verdict_request'>> & {
     ac_gaps?: { ac: number; gap: string }[];
   }),
 ): string {
@@ -23,7 +23,8 @@ export function describeVerdict(
     // mid-run records. No checks at all is no verdict (msg flxnk7bcrb63stgncy27): read as a rejection.
     const checks = task.validated_acs?.length ? task.validated_acs : (task.ac_checks ?? []);
     if (checks.length === 0) return 'rejected — done with no per-criterion checks recorded, so nothing was validated';
-    return `approved (done) — re-checked ${checks.length}: ${checks
+    const asked = task.verdict_request ? `request: ${cut(task.verdict_request)} · ` : '';
+    return `approved (done) — ${asked}re-checked ${checks.length}: ${checks
       .map(c => `AC${c.ac} ${cut(c.checked)} → ${cut(c.result)}`)
       .join(' · ')}`;
   }

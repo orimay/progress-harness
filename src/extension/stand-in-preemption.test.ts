@@ -241,11 +241,11 @@ describe('the host is wired to preempt', () => {
     expect(make).toMatch(/step\.page !== 'progress'/);
     expect(make).toMatch(/after its progress log: \$\{to\.profile\.name\} \(\$\{to\.model\}\) takes over/);
     expect(make).toMatch(/s\.preempted\.add\(run\.taskId\);[\s\S]*?stopWorkersFor\(run\.taskId, 'task'\)/);
-    expect(src).toMatch(/if \(upd\.lane === 'task' && upd\.step\) void switchAtProgressLog\(s, upd\.step\);/);
+    expect(src).toMatch(/if \(upd\.lane === 'task' && upd\.step\) void switchAtProgressLog\(s, upd\.step, upd\.taskId\);/);
   });
 
   it('tracks the task worker for the length of its run', () => {
-    expect(src).toMatch(/taskRunning = running;\s*const worked = await runWorker\(/);
+    expect(src).toMatch(/const running = s\.taskRuns\.start\([^;]*\);\s*const worked = await runWorker\(/);
   });
 
   it('reads a preempted run back as `rerouted`, with nothing judged', () => {

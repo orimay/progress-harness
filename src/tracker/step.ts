@@ -7978,6 +7978,17 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
           '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
         );
     }
+    // 2026-11-10, task do1n88zi: seven criteria, all "spec" with "not launchable here" — the
+    // verdict never used the delivered thing once. At least one criterion must be a real use.
+    const own = [...verified.values()].filter(v => !trackerSeen.has(v.ac));
+    if (own.length > 0 && !own.some(v => v.acceptedBy === AcceptedBy.run || confirmedBy.has(v.ac)))
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: nothing was used — every criterion is a test or a read, so this verdict never met the delivery the way the user will.`,
+        'Use the delivered thing itself, end to end, for what the user asked (call it, open it, run the command, read the doc as its reader, re-derive the finding), ' +
+          'and mark that criterion "acceptedBy":"run". Truly cannot? Ask the user with "confirmAcs" and accept as "user".',
+        '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
+      );
     const request = (state.request ?? '').trim();
     if (request.length < 40 || vacuous(request))
       return promptError(
@@ -8321,6 +8332,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     // overwriting it with the validator's own would erase the very number the comparison needs.
     ...(!isValidationVerdict && footprintNow ? { footprint: formatFootprint(footprintNow) } : {}),
     ...(task.pending_review ? { pending_review: undefined } : {}),
+    ...(isValidationVerdict && state.request ? { verdict_request: state.request.trim() } : {}),
   });
   const { unblocked, expiring } = await completeTask(db, task.id, { allowOpenChildren: disclaimsSubtree });
   const unreadResearch = (task.research ?? []).filter(r => r.state === 'answered' && !r.read);

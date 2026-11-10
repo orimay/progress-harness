@@ -1,4 +1,7 @@
 import type { Surreal } from 'surrealdb';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
@@ -16,6 +19,8 @@ import { runStep } from './step.ts';
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const RUNS = 'node -e "process.exit(0)"';
+/** A project root of its own, so uncommitted files in the real repo cannot trip the commit gate. */
+const ROOT = mkdtempSync(join(tmpdir(), 'harness-ac-reached-from-root-'));
 
 async function step(db: Surreal, payload: unknown): Promise<{ code: number; out: string }> {
   const out: string[] = [];
@@ -36,8 +41,11 @@ describe('each criterion names where the product reaches it', () => {
   let db: Surreal;
   let task: TaskRecord;
   let sid: string;
+  let savedRoot: string | undefined;
 
   beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
     task = await insertTask(
       db,
@@ -50,6 +58,8 @@ describe('each criterion names where the product reaches it', () => {
   afterEach(async () => {
     await db.close();
     vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
   });
 
   const complete = (entry: Record<string, unknown>) =>

@@ -23,6 +23,15 @@ describe('the validate lane log says what each validator decided', () => {
     expect(line).toContain('AC2');
   });
 
+  it('an approval leads with the request it was judged against', () => {
+    const line = describeVerdict({
+      state: 'done',
+      verdict_request: 'user asked for held questions → saw lanes hold three',
+      ac_checks: [{ ac: 1, checked: 'x', result: 'y' }],
+    });
+    expect(line.indexOf('user asked for held questions')).toBeLessThan(line.indexOf('AC1'));
+  });
+
   it('a send-back names each unmet criterion and its gap', () => {
     const line = describeVerdict({ state: 'open', ac_gaps: [{ ac: 2, gap: 'no test for empty input' }] });
     expect(line).toContain('sent back');

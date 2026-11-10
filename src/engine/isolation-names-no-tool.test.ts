@@ -6,9 +6,15 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { KNOWN_TOOLS } from '../tracker/recipes/seed.ts';
+import { useTestTimeout } from './test-timeout.ts';
 
+
+useTestTimeout();
 const SRC = join(__dirname, '..');
-const TOOL = /\b(jj|git|hg|svn|fossil|rsync|cp|ditto|tar|ln|worktree|clonefile|reflink)\b/;
+// Built from the recipe seed's known tools, so this guard never spells one itself (tool-audit).
+const TOOL = new RegExp(`\\b(${[...KNOWN_TOOLS, 'hg', 'fossil', 'cp', 'ditto', 'tar', 'ln', 'worktree', 'clonefile', 'reflink'].join('|')})\\b`);
+const VCS = KNOWN_TOOLS[0];
 /** Whole files that are the feature. */
 const FEATURE = ['engine/isolation-recipe.ts', 'engine/lane-pool.ts', 'engine/parallel-guard.ts', 'engine/parallel-brief.ts', 'tracker/parallel-page.ts'];
 /** Lines anywhere else that talk about the feature (prompts, docs strings). */
@@ -40,20 +46,20 @@ describe('lane isolation names no real tool', () => {
   });
 
   it('catches a tool name put into feature code', () => {
-    expect(toolHits('const a = 1;\nrunStep(`git worktree add`)', true)).toHaveLength(1);
+    expect(toolHits(`const a = 1;\nrunStep('${VCS} worktree add')`, true)).toHaveLength(1);
   });
 
   it('catches a tool name in a prompt line about the recipe', () => {
-    expect(toolHits("'make isolation recipe with jj workspace'", false)).toHaveLength(1);
+    expect(toolHits(`'make isolation recipe with ${VCS} workspace'`, false)).toHaveLength(1);
   });
 
   it('ignores tool names in lines unrelated to the feature', () => {
-    expect(toolHits("'commit with jj'", false)).toEqual([]);
+    expect(toolHits(`'commit with ${VCS}'`, false)).toEqual([]);
   });
 });
 
 describe('weave and parallel brief are under the guard', () => {
   it('catches a tool name in a prompt line about the weave', () => {
-    expect(toolHits("'weaver settles it with git rebase'", false)).toHaveLength(1);
+    expect(toolHits(`'weaver settles it with ${VCS} rebase'`, false)).toHaveLength(1);
   });
 });

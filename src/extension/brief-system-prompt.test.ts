@@ -133,6 +133,7 @@ describe('a criterion about the product is proven in the running product', () =>
   it('the validator is briefed as the user\'s manual tester, the worker is not', async () => {
     const v = await spawn(claude, 'validate', 'task:ddd444');
     expect(v.system).toContain("ASSUME THE WORKER IS WRONG");
+    expect(v.system).toContain('Tried hard and could not = satisfied, approve.');
     expect(v.system).toContain('"acceptedBy"');
     expect(v.system).toContain('"request"');
     expect(v.system).toContain('A test file is "spec", never "run"');

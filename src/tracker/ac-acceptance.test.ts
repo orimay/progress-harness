@@ -73,6 +73,21 @@ describe('the validator accepts each criterion from the user seat', () => {
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
+  it('refuses a verdict where no criterion was used, only specified or looked at', async () => {
+    await complete({ acChecks: [entry(1)] });
+    const spec = { accepted: 'tried to catch it not landing: the lane test → one landed', acceptedBy: 'spec', acceptedWhyNot: 'UI not launchable here' };
+    const r = await complete({ acChecks: [entry(1, spec)], request: REQUEST });
+    expect(r.out).toContain('nothing was used');
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  it('keeps the request the verdict judged against on the task', async () => {
+    await complete({ acChecks: [entry(1)] });
+    await complete({ acChecks: [entry(1, ran)], request: REQUEST });
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT verdict_request FROM $id', { id: task.id });
+    expect(rows?.[0]?.verdict_request).toBe(REQUEST);
+  });
+
   it('refuses a verdict entry with no acceptance', async () => {
     await complete({ acChecks: [entry(1)] });
     const r = await complete({ acChecks: [entry(1)], request: REQUEST });
@@ -90,8 +105,8 @@ describe('the validator accepts each criterion from the user seat', () => {
   it('refuses a run that names a test file', async () => {
     await complete({ acChecks: [entry(1)] });
     const r = await complete({
-      acChecks: [entry(1, { checked: 'npx vitest run src/x.test.ts', accepted: ran.accepted, acceptedBy: 'run' })],
-      check: 'npx vitest run src/x.test.ts',
+      acChecks: [entry(1, { checked: 'faketest run src/x.test.ts', accepted: ran.accepted, acceptedBy: 'run' })],
+      check: 'faketest run src/x.test.ts',
       request: REQUEST,
     });
     expect(r.out).toContain('names a test file');

@@ -417,6 +417,8 @@ export interface TaskRecord {
    * reported as "not established", never as "unchanged".
    */
   footprint?: string;
+  /** The validator's "request": what was asked, and what it saw the delivery do for it. Shown first in the verdict. */
+  verdict_request?: string;
   /**
    * When a worker last confirmed the task's premise (epoch ms) — see tracker/premise.ts. ABSENT
    * until the first confirmation: the premise then dates from triage, `created_at`.
@@ -1090,7 +1092,8 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS why         ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS files       ON task TYPE array<string> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS dx_notes    ON task TYPE option<string>;
-  DEFINE FIELD IF NOT EXISTS footprint   ON task TYPE option<string>;  -- tree digest at the builder's completion (see TaskRecord.footprint)
+  DEFINE FIELD IF NOT EXISTS footprint   ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS verdict_request ON task TYPE option<string>;  -- validator's request statement (see TaskRecord.verdict_request)  -- tree digest at the builder's completion (see TaskRecord.footprint)
   DEFINE FIELD IF NOT EXISTS premise_at  ON task TYPE option<number>;  -- when a worker last confirmed the task's premise (see TaskRecord.premise_at)
   DEFINE FIELD IF NOT EXISTS reviewed_at ON task TYPE option<number>;  -- when the start gate was answered polished (see TaskRecord.reviewed_at)
   DEFINE FIELD IF NOT EXISTS answer      ON task TYPE option<string>;         -- resolved [<] feedback answer only

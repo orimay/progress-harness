@@ -74,12 +74,13 @@ describe('the host paints the walk its worker was started from', () => {
   });
 
   it('records it for each lane right before that lane spawns its worker', () => {
-    for (const [lane, spawn] of [
-      ['triage', 'const triaged = await runWorker('],
-      ['task', 'const worked = await runWorker('],
-      ['validate', 'const ran = await runWorker('],
+    // The task lane runs several workers at once, so each run keeps its own walk (`s.taskRuns`).
+    for (const [record, spawn] of [
+      ['s.runTraces.triage = picked.trace;', 'const triaged = await runWorker('],
+      ['s.taskRuns.start({ assignment: runnable, taskId }, picked.trace);', 'const worked = await runWorker('],
+      ['s.runTraces.validate = picked.trace;', 'const ran = await runWorker('],
     ]) {
-      const recorded = host.indexOf(`s.runTraces.${lane} = picked.trace;`);
+      const recorded = host.indexOf(record);
       expect(recorded).toBeGreaterThan(-1);
       expect(host.indexOf(spawn, recorded)).toBeGreaterThan(recorded);
       expect(host.slice(recorded, host.indexOf(spawn, recorded))).not.toContain('return ');
@@ -90,7 +91,8 @@ describe('the host paints the walk its worker was started from', () => {
     // User report, 2026-10-01: an idle lane kept painting a pre-cap walk — see `capped-lane.test.ts`.
     const body = fn('laneChainTraces');
     expect(body).toContain('agentsHere(s).filter(a => a.alive)');
-    expect(body).toContain('working.has(role) ? traceStillRunning(s.runTraces[role]) : undefined');
+    expect(body).toContain("const trace = role === 'task' ? s.taskRuns.latestTrace() : s.runTraces[role];");
+    expect(body).toContain('working.has(role) ? traceStillRunning(trace) : undefined');
     expect(body).toContain('out[role] = ran ?? chainTrace({');
     expect(host).toContain('chains: laneChainTraces(s),');
   });
