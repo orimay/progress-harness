@@ -322,6 +322,35 @@ export const LIVE_CLAIM_RECHECK_MS = 30_000;
  */
 export const DISPATCH_CAP = { max: 6, windowMs: 3_600_000 };
 
+const bareId = (id: unknown): string => String(id).replace(/^task:/, '');
+const PATH_RE = /(?:[\w.-]+\/)+[\w.-]+\.\w+/g;
+
+/**
+ * The lane's view of a tracker task, with what a resolution review needs from its verification
+ * records: `proofs` from its own per-AC checks (a run is rerunnable; a read or a judgement is not,
+ * so a touched AC blocks), `covers` from the parent's ACs recorded as carried by this task.
+ */
+export function laneTaskOf(t: TaskRecord, parent?: TaskRecord): LaneTask {
+  const own = (t.ac_checks ?? []).filter(c => !c.subtask);
+  const covers = (parent?.ac_checks ?? [])
+    .filter(c => c.subtask && bareId(c.subtask) === bareId(t.id))
+    .map(c => ({ ac: c.ac, text: parent!.acs?.[c.ac - 1] ?? '' }));
+  return {
+    id: String(t.id),
+    tags: t.tags ?? [],
+    acs: t.acs ?? [],
+    ...(t.parent && { parent: String(t.parent) }),
+    ...(covers.length > 0 && { covers }),
+    ...(own.length > 0 && {
+      proofs: own.map(c => ({
+        ac: c.ac,
+        ...(c.exception === undefined && !c.judgement && { check: c.checked }),
+        files: [...new Set(`${c.checked} ${c.reachedFrom ?? ''}`.match(PATH_RE) ?? [])],
+      })),
+    }),
+  };
+}
+
 export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const recheckMs = deps.exclusiveRecheckMs ?? DEFAULT_EXCLUSIVE_RECHECK_MS;
   /** The pending "look again" timer — an exclusive window that may have closed, a wait that may
@@ -405,7 +434,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let lanes = 1;
   /** A worker that could not start holds the lane until then (or `retry`), so its unclaim write does not spin it. */
   let heldUntil = 0;
-  const areaOf = (t: TaskRecord): LaneTask => ({ id: String(t.id), tags: t.tags ?? [], acs: t.acs ?? [], ...(t.parent && { parent: String(t.parent) }) });
+  const areaOf = (t: TaskRecord): LaneTask => laneTaskOf(t);
   /** A task already running, or one whose area overlaps a running one, is not dispatched now. */
   // A task waiting on one still in a lane waits until its change has LANDED: approved (done) is
   // not enough while the change sits in that lane's space.
@@ -954,8 +983,15 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       onReopen: (id: string) => void reopen(id),
       // A reopened child leaves the parent ACs it covered uncovered: the parent waits on it again.
       onCoverageLost: ({ parent }: { parent: string }) => void reopen(parent),
-      spawn: async (_, cwd) => {
+      spawn: async (lane, cwd) => {
         outcome = await deps.spawn(task, cwd);
+        // Proofs exist only once the worker completed; the lane keeps this object as the landed
+        // record a later resolution review reads, so they are filled in here.
+        const db = await deps.connect();
+        const row = await getTask(db, task.id).catch(() => undefined);
+        if (!row) return;
+        const parent = row.parent ? await getTask(db, row.parent).catch(() => undefined) : undefined;
+        Object.assign(lane, laneTaskOf(row, parent ?? undefined));
       },
       // task -> validate -> weave: a completed change is judged in its space before it lands.
       ...(lanes > 1 && deps.awaitVerdict && {
