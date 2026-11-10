@@ -382,6 +382,8 @@ interface RunWorkerOpts {
   resume?: boolean;
   /** Directory the worker process starts in — a lane's recipe space. Unset = the project root. */
   cwd?: string;
+  /** Whole brief, given by the caller (weaver, resolution reviewer): replaces the role's own. */
+  brief?: string;
 }
 
 /**
@@ -435,7 +437,9 @@ export async function runWorker(
     ? planSession({ root: ctx.projectRoot, role, task: taskId, profile: asg.profile })
     : undefined;
   // A resume is always a fresh session: the successor is briefed with the task's whole work log.
-  const brief = await briefText(
+  const brief = opts.brief !== undefined
+    ? { system: '', prompt: opts.brief, laneRules: false }
+    : await briefText(
     ctx,
     role,
     taskId,

@@ -165,6 +165,7 @@ import {
 } from './guide.ts';
 import { type HarnessContext, type WorkerAssignment, type WorkerResult, type WorkerUpdate } from './harness.ts';
 import { runAdoptedWorker, runWorker } from './harness.ts';
+import { type AgentRun, makeResolutionReviewer, makeWeaver } from './weave-review.ts';
 import { findingContext } from './finding-worker.ts';
 import { startHeartbeat } from './host-heartbeat.ts';
 import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
@@ -4308,6 +4309,10 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
         s.laneSpaces.delete(id);
       }
     },
+    // On a landing conflict: the weaver resolves in the space (task role, may edit), then ONE review
+    // judges every involved task's ACs there (validate role, read-only). Same profile as the lane.
+    weave: makeWeaver(laneAgent(context, s, 'task')),
+    reviewResolution: makeResolutionReviewer(laneAgent(context, s, 'validate')),
     spawn: async (task, cwd) => {
       const harness = buildHarnessContext(context, s);
       const assignment = harness?.assignments.task;
@@ -4377,6 +4382,16 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
   });
   // See the triage twin: created always, started only when the user's switch is on.
   if (!s.paused) s.taskSupervisor.start();
+}
+
+/** One agent run with a caller-written brief, through the task lane's worker machinery and profile. */
+function laneAgent(context: vscode.ExtensionContext, s: FolderSession, role: 'task' | 'validate'): AgentRun {
+  return async (brief, cwd) => {
+    const harness = buildHarnessContext(context, s);
+    const assignment = harness?.assignments.task;
+    if (!harness || !assignment) throw new Error('weave: no task profile is configured');
+    return (await runWorker(harness, assignment, { role, brief, cwd })).stdoutTail;
+  };
 }
 
 /** What the task lane reads from a run that ended — its own, or one it took over. */
