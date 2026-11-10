@@ -893,8 +893,9 @@
     if (!by) return undefined;
     if (by.via === 'self') return { lead: `Blocked: ${by.why}`, spoken: `Blocked: ${by.why}` };
     const what = by.via === 'ancestor' ? 'parent' : by.via;
+    const paused = by.via === 'ancestor' && by.why === 'paused by you';
     return {
-      lead: `Blocked on ${what}`,
+      lead: paused ? 'Paused with parent' : `Blocked on ${what}`,
       spoken: `Blocked on ${what} ${by.id} ${by.summary} — ${by.why}`,
       link: { id: by.id, summary: by.summary, title: `${by.summary} (${by.id}) — ${by.why}. Press to open it.` },
     };

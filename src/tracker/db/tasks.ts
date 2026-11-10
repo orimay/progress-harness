@@ -1639,7 +1639,8 @@ function servingRanks(byParent: Map<string, TaskRecord[]>): Map<string, number> 
 }
 
 /**
- * The prune the router performs on the way DOWN: a task that is dependency-blocked, deferred, or parked on an
+ * The prune the router performs on the way DOWN: a task the user paused (`feedback`), or that is
+ * dependency-blocked, deferred, or parked on an
  * unanswered question takes its WHOLE subtree out of selection until that resolves. Named once so
  * the two callers cannot drift — `dfsLeaf` applies it while walking, `selectionView` reports it to
  * pages that scan the table flat. NOT `pendingChildren`: an umbrella that is merely waiting on its
@@ -1648,7 +1649,7 @@ function servingRanks(byParent: Map<string, TaskRecord[]>): Map<string, number> 
  * the descendant it names.
  */
 function prunesSubtree(task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
-  return outsideBlockers(task, byId).length > 0 || hasOpenQuestion(task) || isDeferred(task);
+  return task.state === 'feedback' || outsideBlockers(task, byId).length > 0 || hasOpenQuestion(task) || isDeferred(task);
 }
 
 /** `openBlockers` minus the ones inside `task`'s own subtree. */
@@ -1831,6 +1832,7 @@ export function deferralText(task: TaskRecord): string {
 
 /** Why `task` holds its own subtree (`prunesSubtree`), in words; undefined when it does not. */
 function ownHoldReason(task: TaskRecord, byId: Map<string, TaskRecord>): string | undefined {
+  if (task.state === 'feedback') return 'paused by you';
   if (isDeferred(task)) return deferralText(task);
   if (hasOpenQuestion(task)) return 'waiting on your answer to its question';
   const blocker = outsideBlockers(task, byId)[0];
