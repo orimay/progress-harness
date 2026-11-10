@@ -7,6 +7,7 @@ import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
+import { addTopicEntry } from './db/topics.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -120,6 +121,33 @@ describe('the validator accepts each criterion from the user seat', () => {
     const r = await complete({ acChecks: [entry(1, ran)] });
     expect(r.out).toContain('"request"');
     expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  // A criterion the user reaches (reachedFrom) checked only by a test: the validator reads the
+  // code instead of using it. Allowed only on a stored, user-editable "how to use it here" answer.
+  const specOnly = { accepted: 'the spec drives the lane through two hand-backs and sees one landing', acceptedBy: 'spec', acceptedWhyNot: 'the extension cannot be reloaded from a validator' };
+
+  it('refuses a user-reached criterion accepted only by a test, with no stored way to use it', async () => {
+    await complete({ acChecks: [entry(1)] });
+    const r = await complete({ acChecks: [entry(1, specOnly)], request: REQUEST });
+    expect(r.out).toContain('where the user meets it');
+    expect(r.out).toContain('"tag":"validate"');
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  it('refuses a cited entry that does not exist', async () => {
+    await complete({ acChecks: [entry(1)] });
+    const r = await complete({ acChecks: [entry(1, { ...specOnly, acceptedWhyNot: 'per topic:tzzzzzz the extension cannot be used here' })], request: REQUEST });
+    expect(r.out).toContain('where the user meets it');
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  it('accepts a test-only check that cites the stored answer on how to use it here', async () => {
+    const { entry: topic } = await addTopicEntry(db, { tags: ['validate'], text: 'Lane changes: no way to drive the live lane here; accept by spec with edge cases.', rule: 'Lane changes are accepted by spec.' });
+    await complete({ acChecks: [entry(1)] });
+    const r = await complete({ acChecks: [entry(1, { ...specOnly, acceptedWhyNot: `${topic.id.toString()} says the live lane cannot be driven here` })], request: REQUEST });
+    expect(r.out).not.toContain('where the user meets it');
+    expect(await stateOf(db, task.id)).toBe('done');
   });
 
   it('passes a verdict accepted by a run against the request', async () => {

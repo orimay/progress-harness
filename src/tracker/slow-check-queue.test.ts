@@ -140,11 +140,14 @@ describe('slow check queued on pinned snapshot', () => {
     expect(await judgeUntil(db, async () => (await getTask(db, slow.id))?.state === 'validating')).toBe(true);
     // The board row: one per check, reason renewed at each decision, verdict kept after settling.
     expect(seen[0]).toMatch(/^running: marked slow \(last run \d+(\.\d)?s ≥ 1s\), queued on pinned snapshot$/);
-    expect(seen.at(-1)).toMatch(/^passed: passed in pinned snapshot after \d+(\.\d)?s$/);
+    expect(seen.at(-1)).toMatch(/^passed: passed in pinned snapshot, run took \d+(\.\d)?s$/);
     const rows = slowCheckRows(root);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ task: slow.id.toString(), cmd: CHECK, state: 'passed' });
     expect(Date.parse(rows[0]!.queuedAt)).toBeLessThanOrEqual(Date.parse(rows[0]!.at));
+    // The run's own time, not queue-to-verdict (which counts the wait for a judge, and sleep).
+    expect(rows[0]!.runMs).toBeGreaterThan(0);
+    expect(rows[0]!.runMs!).toBeLessThanOrEqual(Date.parse(rows[0]!.at) - Date.parse(rows[0]!.queuedAt));
   }, slow(60_000));
 
   async function queueReady(): Promise<TaskRecord> {

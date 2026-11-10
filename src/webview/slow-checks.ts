@@ -16,10 +16,11 @@ export function acceptSlowChecks(frame: HostMessage): boolean {
   return true;
 }
 
-/** "2m 5s" from queue to now, or to the verdict once settled. */
+/** "2m 5s": the run's own time once settled, else from queue to now. */
 export function slowCheckElapsed(c: BoardSlowCheck, now: number): string {
-  const end = c.state === 'passed' || c.state === 'reopened' ? Date.parse(c.at) : now;
-  const s = Math.max(0, Math.floor((end - Date.parse(c.queuedAt)) / 1000));
+  const settled = c.state === 'passed' || c.state === 'reopened';
+  const ms = settled && c.runMs !== undefined ? c.runMs : (settled ? Date.parse(c.at) : now) - Date.parse(c.queuedAt);
+  const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`;

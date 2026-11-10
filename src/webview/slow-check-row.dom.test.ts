@@ -74,6 +74,15 @@ describe('board shows a live row per queued slow check', () => {
     expect(rows()[0]!.textContent).toContain('1m 1s');
   });
 
+  it('a settled row shows the run time, not the wait for its verdict', async () => {
+    render(ActivityPanel, { props: { events: [] } });
+    // Queued 09:00, run took 13m, judged 1h 52m later (laptop asleep meanwhile).
+    acceptSlowChecks(frame([{ ...check('passed', 'passed in pinned snapshot, run took 773.8s', '2026-11-07T10:52:00.000Z'), runMs: 773_793 }]));
+    await Promise.resolve();
+    expect(rows()[0]!.textContent).toContain('12m 53s');
+    expect(rows()[0]!.textContent).not.toContain('1h 52m');
+  });
+
   it('no checks, no rows; other frames ignored', async () => {
     expect(acceptSlowChecks({ type: 'recipes', recipes: [], root: '/r' })).toBe(false);
     render(ActivityPanel, { props: { events: [] } });

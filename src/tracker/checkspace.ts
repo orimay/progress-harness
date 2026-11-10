@@ -592,6 +592,8 @@ export interface CheckRun extends CheckResult {
   place: 'copy' | 'real';
   /** One line saying why it ran there, for the refusal text and for the completion stamp. */
   why: string;
+  /** The run's own duration, when known (a queued slow check records it). */
+  ms?: number;
 }
 
 /**
@@ -783,6 +785,7 @@ function readRun(root: string, cmd: string, dir: string): CheckRun | null {
       cwd: dir,
       place: 'copy',
       why: 'in pinned snapshot of tree, queued as slow check',
+      ms: r.ms,
     };
   } catch {
     return null;
@@ -801,12 +804,14 @@ export interface SlowCheckJob {
   /** ISO: when it was queued, and when the last decision was taken. */
   queuedAt: string;
   at: string;
+  /** How long the run itself took, once settled; queue-to-verdict also counts waiting and sleep. */
+  runMs?: number;
 }
 
 export type SlowCheckState = 'passed' | 'reopened' | 'retrying' | 'running';
 
 /** One queued check as the board shows it. */
-export type SlowCheckRow = Pick<SlowCheckJob, 'at' | 'cmd' | 'queuedAt' | 'reason' | 'state' | 'task'>;
+export type SlowCheckRow = Pick<SlowCheckJob, 'at' | 'cmd' | 'queuedAt' | 'reason' | 'runMs' | 'state' | 'task'>;
 
 /** A settled row stays on the board this long, so its verdict is seen. */
 const SETTLED_ROW_MS = 3_600_000;
@@ -848,8 +853,14 @@ function launch(dir: string, cmd: string): void {
     "fs.writeFileSync(result + '.tmp', JSON.stringify(out));",
     "fs.renameSync(result + '.tmp', result);",
     "fs.rmSync(dir + '.running', { force: true });",
+    // Judge now, not on whichever tracker call comes next: a verdict used to wait 40+ minutes.
+    "const [guide, root] = process.argv.slice(6);",
+    "if (guide) spawnSync(process.execPath, [guide, 'step', '{\"help\":\"ops\"}'], { cwd: root, env: { ...process.env, GUIDE_PROJECT_ROOT: root }, stdio: 'ignore', timeout: 600000 });",
   ].join('\n');
-  const child = spawn(process.execPath, ['-e', script, dir, result, cmd, PROBE, probeArg(cmd, [], dir, true)], {
+  // Only a real guide CLI process re-enters itself; a test runner's argv[1] is not one.
+  const guide = /guide-cli\.c?js$/.test(process.argv[1] ?? '') ? process.argv[1] : '';
+  const root = join(dir, '..', '..', '..', '..');
+  const child = spawn(process.execPath, ['-e', script, dir, result, cmd, PROBE, probeArg(cmd, [], dir, true), guide, root], {
     cwd: dir,
     detached: true,
     stdio: 'ignore',
@@ -939,7 +950,7 @@ export function slowCheckRows(root: string): SlowCheckRow[] {
       rmSync(`${dir}.job.json`, { force: true });
       return false;
     })
-    .map(({ job }) => ({ task: job.task, cmd: job.cmd, state: job.state, reason: job.reason, queuedAt: job.queuedAt, at: job.at }))
+    .map(({ job }) => ({ task: job.task, cmd: job.cmd, state: job.state, reason: job.reason, queuedAt: job.queuedAt, at: job.at, runMs: job.runMs }))
     .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
 }
 
@@ -980,8 +991,8 @@ export function relaunchSlowCheck(p: PendingSlowCheck, retry: boolean): void {
  */
 export function settleSlowCheck(p: PendingSlowCheck, failed: boolean): void {
   if (failed)
-    decide(p.dir, p.job, 'reopened', p.run ? `failed twice (exit ${p.run.exitCode}), task reopened with output` : 'task is gone, check dropped');
-  else decide(p.dir, p.job, 'passed', `passed in pinned snapshot after ${secs(Date.now() - Date.parse(p.job.queuedAt))}`);
+    decide(p.dir, { ...p.job, runMs: p.run?.ms }, 'reopened', p.run ? `failed twice (exit ${p.run.exitCode}), task reopened with output` : 'task is gone, check dropped');
+  else decide(p.dir, { ...p.job, runMs: p.run?.ms }, 'passed', `passed in pinned snapshot, run took ${secs(p.run?.ms ?? 0)}`);
   rmSync(p.dir, { recursive: true, force: true });
   if (failed) writeFileSync(`${p.dir}.verdict`, 'failed');
 }

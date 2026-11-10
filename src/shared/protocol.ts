@@ -1561,6 +1561,8 @@ export interface BoardSlowCheck {
   /** ISO: when it was queued; when the last decision was taken (elapsed stops there once settled). */
   queuedAt: string;
   at: string;
+  /** The run's own duration once settled; absent on rows settled before it was recorded. */
+  runMs?: number;
 }
 
 /** One automatic recipe revision, as the activity feed shows it. `failed` = a failing check drove it. */

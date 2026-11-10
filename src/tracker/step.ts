@@ -2344,6 +2344,12 @@ function acceptanceProblem(entry: AcCheck, userConfirmed: boolean): string | und
   return undefined;
 }
 
+/** Whether the text names a topic entry that exists ("topic:<id>"). */
+async function citesTopic(db: Surreal, text: string): Promise<boolean> {
+  for (const [, id] of text.matchAll(/topic:(\w+)/g)) if (await findTopicEntryById(db, id!)) return true;
+  return false;
+}
+
 /** A path-like token: something with a slash or a file extension. */
 const PATH_TOKEN = /[\w.@-]*(?:\/[\w.@-]+)+|[\w@-]+\.[a-z]{1,5}\b/gi;
 /** A path that is a test, not product: test/spec files and test folders. */
@@ -7984,6 +7990,19 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
             '(run = used the delivered thing itself — command, page, doc, finding re-derived — best; spec = a test that specifies the asked behaviour, mocks only at outer boundaries, only where this folder has tests; ' +
             'looked = you looked at it; user = the user confirmed via a "confirmAcs" question) and, unless "run", "acceptedWhyNot":"<why a better kind was impossible>".',
           '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
+        );
+      // 2026-11-10: eleven harness verdicts accepted user-reached criteria by reading tests alone.
+      // A test-only check of something the user meets stands only on a stored, user-editable
+      // answer for HOW to use such work here — so the search for a way is made once and reused.
+      if (v.acceptedBy === AcceptedBy.spec && (v.reachedFrom ?? '').trim() && !(await citesTopic(db, v.acceptedWhyNot ?? '')))
+        return promptError(
+          { ...acEcho, check: state.check },
+          `${sid}: criterion ${v.ac} is reached by the user (${v.reachedFrom}) but only a test checked it.`,
+          `Use it where the user meets it ("run" or "looked"). Read {"page":"topic","tag":"validate"} for a known way to use such work here. ` +
+            'None fits: find one, and file it so later validators reuse it: {"page":"topic","tag":"validate","text":"<what work it covers → how to use it here>","rule":"<one line>"}. ' +
+            'Found no way: ask the user how such work can be used (a question on this task), file their answer the same way. ' +
+            'Only when the stored entry says it cannot be used here: accept by "spec" — tests that cover its edges and failure path, stubbing only outer boundaries — with "acceptedWhyNot" citing that entry\'s "topic:<id>".',
+          '{"help":"topic"} = the topic index.',
         );
     }
     const request = (state.request ?? '').trim();
