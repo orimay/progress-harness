@@ -7455,6 +7455,13 @@ function longCheckWait(call: string): string {
   );
 }
 
+/** How long an inline `complete` waits for the heavy-check slot before answering that it is busy.
+ *  Under 30s, so the call always answers inside a worker's shell limit (task e2kun8ctzx7hx4rrkw9e). */
+function inlineSlotWaitMs(): number {
+  const n = Number(process.env.GUIDE_HEAVY_SLOT_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 20_000;
+}
+
 async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
   if (!task)
@@ -8007,7 +8014,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       // to re-send `fixed`. Every entry a command it covers? Run it here; exit 0 takes the verdict.
       let failedRun: ReturnType<typeof runCheckSomewhere> | undefined;
       if (absent.length === unproven.length && !isNoOpCheck(fixed) && unproven.every(v => acProof(v.checked, fixed, true) === undefined)) {
-        const run = runCheckSomewhere(fixed, stepProjectRoot());
+        const run = runCheckSomewhere(fixed, stepProjectRoot(), undefined, inlineSlotWaitMs());
         if (run.ok) {
           state.check = fixed;
           assembledRun = run;
@@ -8178,7 +8185,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // was killed, forever. Now the next `complete` queues it detached. USER, 2026-11-08.
   if (!assembledRun && !pinned)
     recordCheckDuration(root, state.check, Math.max(slowCheckMs(), checkDuration(root, state.check)));
-  const result = assembledRun ?? pinned ?? runCheckSomewhere(state.check, root);
+  const result = assembledRun ?? pinned ?? runCheckSomewhere(state.check, root, undefined, inlineSlotWaitMs());
   if (!assembledRun && !pinned) recordCheckDuration(root, state.check, Date.now() - startedAt);
   if (!result.ok) {
     console.log(stepLine({ ...acEcho, evidence: state.evidence }));

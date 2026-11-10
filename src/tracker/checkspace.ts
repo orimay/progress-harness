@@ -606,6 +606,7 @@ export function runCheckSomewhere(
   cmd: string,
   given: string,
   spawn?: CheckSpawn,
+  slotWaitMs?: number,
 ): CheckRun {
   // THE PATH AS THE SHELL WILL SEE IT. On macOS a tmpdir root arrives as `/var/folders/…` while
   // the process that runs there reports `/private/var/folders/…`, so the `cwd:` a failing check
@@ -627,7 +628,7 @@ export function runCheckSomewhere(
     const release = holdExclusive(root, cmd);
     try {
       return {
-        ...runCheck(cmd, root, spawn),
+        ...runCheck(cmd, root, spawn, slotWaitMs),
         cwd: root,
         place: 'real',
         why,
@@ -666,7 +667,7 @@ export function runCheckSomewhere(
     const failed = generateFolders(root, claimed.dir, found);
     if (failed)
       return real(`in project root — copy could not generate its framework folder (\`${failed}\`)`);
-    const result = runCheck(cmd, claimed.dir, spawn);
+    const result = runCheck(cmd, claimed.dir, spawn, slotWaitMs);
     const misfire = result.ok ? null : isolationMisfire(result.output);
     if (misfire) {
       // NOT a failed check — a check run in the wrong place. Thrown away, learnt from, re-run.

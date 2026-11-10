@@ -1,6 +1,7 @@
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from '../shared/low-priority.ts';
 import { parseBranches } from './gate.ts';
 import { activeRecipes } from './checkspace.ts';
 
@@ -69,8 +70,29 @@ function tryClaim(dir: string): string | null {
 
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 
-/** Block until a slot is free; returns its release. A read-only home dir means no cap, not no check. */
-export function takeHeavySlot(): () => void {
+/** Who holds the slot now, for a caller that gave up waiting: pid and command line. */
+export function heavySlotHolder(): string {
+  const lock = join(slotDir(), 'slot-0.lock');
+  let pid = '';
+  try {
+    pid = readFileSync(lock, 'utf8').trim();
+  } catch {
+    return 'nobody (freed just now)';
+  }
+  const ps = spawnSync('ps', ['-o', 'command=', '-p', pid], { encoding: 'utf8' });
+  const command = (ps.stdout ?? '').trim().slice(0, 160);
+  return command ? `pid ${pid} (\`${command}\`)` : `pid ${pid}`;
+}
+
+/**
+ * Block until a slot is free; returns its release, or null once `maxWaitMs` passed without one.
+ * A read-only home dir means no cap, not no check.
+ *
+ * The bound exists for the interactive `complete` (task e2kun8ctzx7hx4rrkw9e, 2026-11-08): it
+ * waited here without limit and without a word while another lane's heavy check held the slot,
+ * and the worker's shell killed it at 230s five times. Detached runs keep the unbounded wait.
+ */
+export function takeHeavySlot(maxWaitMs = Number.POSITIVE_INFINITY): (() => void) | null {
   // A heavy check whose own tests run checks (this repo's suite does) would wait on itself forever.
   if (process.env.GUIDE_HEAVY_SLOT_HELD) return () => {};
   const dir = slotDir();
@@ -79,8 +101,10 @@ export function takeHeavySlot(): () => void {
   } catch {
     return () => {};
   }
+  const deadline = Date.now() + maxWaitMs;
   let lock = tryClaim(dir);
   while (lock === null) {
+    if (Date.now() >= deadline) return null;
     Atomics.wait(sleeper, 0, 0, 200);
     lock = tryClaim(dir);
   }

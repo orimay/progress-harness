@@ -1,7 +1,7 @@
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import { probedSpawnSync } from './stuck-probe.ts';
 import { activeRecipes } from './checkspace.ts';
-import { isHeavyCheck, takeHeavySlot } from './heavy-slot.ts';
+import { heavySlotHolder, isHeavyCheck, takeHeavySlot } from './heavy-slot.ts';
 
 /**
  * Completion gate — the model-proof guardrail (spec direction 2026-07-08, msg g26av6u0:
@@ -242,8 +242,15 @@ export function runCheck(
   cmd: string,
   cwd: string,
   spawn: CheckSpawn = (c, o) => probedSpawnSync(c, [], o),
+  slotWaitMs?: number,
 ): CheckResult {
-  const release = isHeavyCheck(cmd) ? takeHeavySlot() : () => {};
+  const release = isHeavyCheck(cmd) ? takeHeavySlot(slotWaitMs) : () => {};
+  if (!release) {
+    const output =
+      `Check did not run: machine-wide heavy-check slot still held after ${Math.round((slotWaitMs ?? 0) / 1000)}s ` +
+      `by ${heavySlotHolder()}. Another lane's test run holds it; re-send the same complete in a few minutes.`;
+    return { ok: false, exitCode: 124, output, timedOut: true, unreported: undefined };
+  }
   let r: SpawnSyncReturns<string>;
   try {
     r = spawn(cmd, {
