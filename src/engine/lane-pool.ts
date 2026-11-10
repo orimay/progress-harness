@@ -7,7 +7,7 @@
  * Two tasks touching the same area never run at once. Area = the task's tags; an untagged task
  * counts as touching everything.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { laneCapacity, loadRecipe, runStep } from './isolation-recipe.ts';
@@ -121,6 +121,41 @@ export class WeaveLane {
   readonly landed: LaneTask[] = [];
 }
 
+const LANE_PREFIX = 'guide-lane-';
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+/**
+ * Tears down and removes every lane space of `projectDir` whose owning process is gone — a lane
+ * killed mid-run. Spaces of a live process are its running lanes and are left alone.
+ */
+export function cleanOrphanSpaces(projectDir: string): string[] {
+  const recipe = loadRecipe(projectDir);
+  const cleaned: string[] = [];
+  for (const name of readdirSync(tmpdir())) {
+    if (!name.startsWith(LANE_PREFIX)) continue;
+    const root = join(tmpdir(), name);
+    let owner: { project?: string; pid?: number };
+    try {
+      owner = JSON.parse(readFileSync(join(root, 'owner.json'), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (owner.project !== projectDir || typeof owner.pid !== 'number' || alive(owner.pid)) continue;
+    if (typeof recipe === 'object') runStep(recipe.teardown, join(root, 'space'), projectDir);
+    rmSync(root, { recursive: true, force: true });
+    cleaned.push(root);
+  }
+  return cleaned;
+}
+
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
   if (a.tags.length === 0 || b.tags.length === 0) return true;
   return a.tags.some(t => b.tags.includes(t));
@@ -203,7 +238,9 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       results.push(verdict({ id: task.id, cwd: opts.projectDir }, await judge(task, opts.projectDir)));
       return;
     }
-    const root = mkdtempSync(join(tmpdir(), 'guide-lane-'));
+    const root = mkdtempSync(join(tmpdir(), LANE_PREFIX));
+    // Owner record: a lane killed with its process leaves this behind for `cleanOrphanSpaces`.
+    writeFileSync(join(root, 'owner.json'), JSON.stringify({ project: opts.projectDir, pid: process.pid }));
     const space = join(root, 'space');
     const since = landed.length;
     try {

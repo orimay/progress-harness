@@ -93,6 +93,7 @@ import {
   type LaneTask,
   overlaps,
   type ResolutionVerdict,
+  cleanOrphanSpaces,
   runLanes,
   WeaveLane,
   type WeaveRequest,
@@ -404,8 +405,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let heldUntil = 0;
   const areaOf = (t: TaskRecord): LaneTask => ({ id: String(t.id), tags: t.tags ?? [], acs: t.acs ?? [] });
   /** A task already running, or one whose area overlaps a running one, is not dispatched now. */
+  // A task waiting on one still in a lane waits until its change has LANDED: approved (done) is
+  // not enough while the change sits in that lane's space.
   const laneBusy = (t: TaskRecord): boolean =>
-    running.has(String(t.id)) || [...running.values()].some(r => overlaps(areaOf(t), areaOf(r)));
+    running.has(String(t.id)) ||
+    [...running.values()].some(r => overlaps(areaOf(t), areaOf(r))) ||
+    (t.blocked_by ?? []).some(b => running.has(String(b)));
 
   /**
    * A WORKER ONLY RUNS WHILE ITS TASK IS `in_progress`. The moment the row leaves that state the
@@ -1066,6 +1071,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         const cap = laneCapacity(deps.projectDir, deps.lanes ?? 1);
         lanes = cap.lanes;
         if (cap.failure === undefined && cap.setupCostMs !== undefined) recordSetupCost(deps.projectDir, cap.setupCostMs);
+        cleanOrphanSpaces(deps.projectDir);
       }
       setState(TaskState.idle, 'task supervisor started');
       attachAndSelect();
