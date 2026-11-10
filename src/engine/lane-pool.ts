@@ -339,6 +339,19 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
           return Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined, broken: true });
         }
         clearLanding(opts.projectDir);
+        // No task landed since this space was made: the other side is an edit made outside the harness.
+        if (!r.ok && landed.length === since) {
+          emit('weave', task.id, 'end');
+          return (async () => {
+            const paths = runStep(isolated.conflict, space, opts.projectDir).out.trim();
+            const ask = `Task ${task.id} changes ${paths.split('\n').join(', ')}, which was also edited outside the harness. Keep the outside edit and reopen the task, or let the task's change replace it?`;
+            const ids = [task.id];
+            if (opts.questions) await addLaneQuestion(opts.questions, { ask, tasks: ids });
+            if (!lane.held.includes(task.id)) lane.held.push(task.id);
+            lane.question = { ask, tasks: ids };
+            return { ok: false, out: r.out, resolution: undefined, reopened: undefined, held: true, outside: true };
+          })();
+        }
         const woven = !r.ok && opts.weave && opts.reviewResolution ? weaveConflict(task, space, since) : undefined;
         emit('weave', task.id, 'end');
         return woven ?? Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined });
@@ -352,6 +365,11 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       }
       if ('broken' in c) {
         results.push({ ...verdict({ id: task.id, cwd: space }, approved), handBackFailed: true });
+        runStep(isolated.teardown, space, opts.projectDir);
+        return;
+      }
+      if ('outside' in c) {
+        results.push({ ...verdict({ id: task.id, cwd: space }, approved), held: true });
         runStep(isolated.teardown, space, opts.projectDir);
         return;
       }

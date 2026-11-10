@@ -1006,9 +1006,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       ...(deps.weave && deps.reviewResolution && {
         weave: deps.weave,
         reviewResolution: deps.reviewResolution,
-        // A call only the user can make lands in the tracker's lane_question table.
-        questions: await deps.connect(),
       }),
+      // A call only the user can make lands in the tracker's lane_question table.
+      ...(lanes > 1 && { questions: await deps.connect() }),
     });
     if (result?.reopened || result?.held) return outcome;
     // Its change could not land even on a fresh source: the source is untouched, and the task goes
