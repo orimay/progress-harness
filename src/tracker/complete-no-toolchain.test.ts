@@ -11,6 +11,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * A PROJECT WITH NO TOOLCHAIN (msg 0yup6sxm6f4gr8atqbvs): no VCS, no typecheck script, no lint.
@@ -48,7 +49,7 @@ async function readTask(db: Surreal, task: TaskRecord): Promise<TaskRecord> {
 const proven = (ac: number, result: string) => ({ ac, checked: CHECK, result, reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' });
 
 function complete(sid: string, acChecks: unknown[]) {
-  return { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'did the work and ran the check', check: CHECK, acChecks };
+  return { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'did the work and ran the check', check: CHECK, acChecks };
 }
 
 describe('completing in a project with no VCS, no typecheck script and no lint', () => {
@@ -61,6 +62,7 @@ describe('completing in a project with no VCS, no typecheck script and no lint',
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
     task = await insertTask(
       db,
       { title: 'the task', summary: 'the task', verify: 'both hold', acs: ['the check exits 0', 'the file reads well'] },

@@ -9,6 +9,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask, recordAcGaps } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * `reject` — the VALIDATE lane's send-back verdict, and the inverse of `complete`.
@@ -71,6 +72,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -238,7 +240,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
       page: 'complete',
       task: sid,
       evidence,
-      request: 'the user asked for this change; ran the product and saw it do exactly that',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
       check: 'node -e "process.exit(0)"',
       // One distinct observation per criterion: the completion gate refuses a result text reused
       // across two of them (bulk attestation), which is exactly what it is there for.

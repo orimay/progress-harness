@@ -30,6 +30,8 @@ export interface RecipeHead {
   source: string;
   /** Source fingerprint at last verification, null when none was given. */
   fingerprint?: null | string;
+  /** Retired: hidden from every read; history stays, a later write starts after it. */
+  retired?: boolean;
 }
 
 export interface RecipeRevision {
@@ -91,9 +93,34 @@ export async function resolveRecipe(
   await ensureTables(db);
   for (const scope of folder === MACHINE ? [MACHINE] : scopesOf(folder)) {
     const found = await head(db, op, scope);
-    if (found) return found;
+    if (found && !found.retired) return found;
   }
   return null;
+}
+
+/** Version of the op stored at `scope`, retired or not; 0 when none. A write expects this. */
+export async function storedVersion(db: Surreal, op: string, scope: string): Promise<number> {
+  await ensureTables(db);
+  return (await head(db, op, scope))?.version ?? 0;
+}
+
+/** Retire the op at one scope: hidden from reads, history kept, compare-and-set on `expect`. */
+export async function retireRecipe(
+  db: Surreal,
+  r: { op: string; scope: string; expect: number; reason: string; source: string },
+): Promise<ReviseResult> {
+  await ensureTables(db);
+  const now = await head(db, r.op, r.scope);
+  if (!now || now.retired || now.version !== r.expect) return { conflict: { current: now?.version ?? 0 } };
+  const version = r.expect + 1;
+  await db.query(
+    `BEGIN TRANSACTION;
+     UPDATE $id SET retired = true, version = $version, reason = $reason, source = $source;
+     CREATE $vid CONTENT { op: $op, scope: $scope, version: $version, body: NONE, uses: [], reason: $reason, source: $source, auto: false, failed: false, retired: true, at: time::now() };
+     COMMIT TRANSACTION;`,
+    { id: new RecordId('recipe', [r.scope, r.op]), vid: new RecordId('recipe_version', [r.scope, r.op, version]), version, op: r.op, scope: r.scope, reason: r.reason, source: r.source },
+  );
+  return { version };
 }
 
 /** First cycle `op` closes when it uses `uses`, as a path, or null. */
@@ -287,7 +314,7 @@ export async function listRecipes(db: Surreal, folder: string): Promise<RecipeLi
   await db.query('DEFINE TABLE IF NOT EXISTS recipe_trial SCHEMALESS');
   const scopes = folder === MACHINE ? [MACHINE] : scopesOf(folder);
   const [heads] = await db.query<[(RecipeHead & { lastVerified?: unknown })[]]>(
-    'SELECT * OMIT id FROM recipe WHERE scope IN $scopes ORDER BY op',
+    'SELECT * OMIT id FROM recipe WHERE scope IN $scopes AND retired != true ORDER BY op',
     { scopes },
   );
   heads.sort((a, b) => scopes.indexOf(a.scope) - scopes.indexOf(b.scope));
@@ -332,7 +359,7 @@ export async function recentAutoRevisions(db: Surreal, limit = 20): Promise<Auto
 export async function recipesElsewhere(db: Surreal, op: string, folder: string): Promise<RecipeHead[]> {
   await ensureTables(db);
   const [rows] = await db.query<[RecipeHead[]]>(
-    'SELECT * OMIT id FROM recipe WHERE op = $op AND scope NOT IN $seen ORDER BY lastVerified DESC',
+    'SELECT * OMIT id FROM recipe WHERE op = $op AND retired != true AND scope NOT IN $seen ORDER BY lastVerified DESC',
     { op, seen: scopesOf(folder) },
   );
   return rows;

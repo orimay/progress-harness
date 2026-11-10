@@ -9,6 +9,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * A VALIDATOR'S VERDICT. Measured 2026-10-03 (msg 6iav0l36): 4 of 5 validator completions were
@@ -44,7 +45,7 @@ const complete = (sid: string, evidence: string, result = 'exit 0, 12 passed'): 
   page: 'complete',
   task: sid,
   evidence,
-  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
   check: 'node -e "process.exit(0)"',
   acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result, reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
 });
@@ -70,6 +71,7 @@ describe("a validator's verdict", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -89,7 +91,8 @@ describe("a validator's verdict", () => {
       .replace('<what it showed>', 'exit 0, nothing printed')
       .replace('<asked → what delivery does for it>', 'the user asked for this change; ran the product and saw it do exactly that')
       .replace('<did from user seat → saw>', 'ran it from the product entry point and saw it work')
-      .replace('<openable start → path to the new work>', 'src/extension/index.ts activate → code under test');
+      .replace('<openable start → path to the new work>', 'src/extension/index.ts activate → code under test')
+      .replace('<use case>', 'lane');
     const verdict = await step(db, JSON.parse(filled));
     expect(verdict.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
@@ -165,7 +168,7 @@ describe("a validator's verdict", () => {
       const built = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built both',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'built both',
         check: 'node -e "process.exit(0)"',
       });
       expect(built.code).toBe(0);
@@ -178,7 +181,7 @@ describe("a validator's verdict", () => {
       const verdict = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the check',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the check',
         check: 'node -e "process.exit(0)"',
       });
       expect(verdict.code).not.toBe(0);
@@ -191,7 +194,7 @@ describe("a validator's verdict", () => {
       const verdict = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran both checks',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran both checks',
         check: 'node -e "process.exit(0)"',
         acChecks: [
           { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, first thing runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -215,7 +218,7 @@ describe("a validator's verdict", () => {
       const again = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built both again',
+        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'built both again',
         check: 'node -e "process.exit(0)"',
       });
       expect(again.code).not.toBe(0);

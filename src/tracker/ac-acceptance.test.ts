@@ -7,7 +7,7 @@ import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
-import { addTopicEntry } from './db/topics.ts';
+import { reviseRecipe } from './recipes/store.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -58,6 +58,7 @@ describe('the validator accepts each criterion from the user seat', () => {
       { embedding: ZERO_EMBEDDING },
     );
     sid = shortId(task.id);
+    await reviseRecipe(db, { op: 'validate:lane', scope: ROOT, body: 'run the lane and watch one change land', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -67,7 +68,7 @@ describe('the validator accepts each criterion from the user seat', () => {
     else process.env.GUIDE_PROJECT_ROOT = savedRoot;
   });
 
-  const complete = (extra: Record<string, unknown>) => step(db, { page: 'complete', task: sid, evidence: 'ran it', check: CHECK, ...extra });
+  const complete = (extra: Record<string, unknown>) => step(db, { page: 'complete', task: sid, evidence: 'ran it', check: CHECK, guides: ['lane'], ...extra });
 
   it('leaves the builder completion unaffected', async () => {
     await complete({ acChecks: [entry(1)] });
@@ -123,31 +124,22 @@ describe('the validator accepts each criterion from the user seat', () => {
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
-  // A criterion the user reaches (reachedFrom) checked only by a test: the validator reads the
-  // code instead of using it. Allowed only on a stored, user-editable "how to use it here" answer.
-  const specOnly = { accepted: 'the spec drives the lane through two hand-backs and sees one landing', acceptedBy: 'spec', acceptedWhyNot: 'the extension cannot be reloaded from a validator' };
-
-  it('refuses a user-reached criterion accepted only by a test, with no stored way to use it', async () => {
+  // USER, 2026-11-10: every verdict follows the folder's validation guide (a "validate" recipe).
+  it('refuses a verdict that names no validation guide, lists the held ones, and says how to build one', async () => {
     await complete({ acChecks: [entry(1)] });
-    const r = await complete({ acChecks: [entry(1, specOnly)], request: REQUEST });
-    expect(r.out).toContain('where the user meets it');
-    expect(r.out).toContain('"tag":"validate"');
+    const r = await complete({ acChecks: [entry(1, ran)], request: REQUEST, guides: undefined });
+    expect(r.out).toContain('names no validation guide');
+    expect(r.out).toContain('lane — run the lane and watch one change land');
+    expect(r.out).toContain('"op":"validate:<use case>"');
+    expect(r.out).toContain('ask the user');
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
-  it('refuses a cited entry that does not exist', async () => {
+  it('refuses a use case no guide covers', async () => {
     await complete({ acChecks: [entry(1)] });
-    const r = await complete({ acChecks: [entry(1, { ...specOnly, acceptedWhyNot: 'per topic:tzzzzzz the extension cannot be used here' })], request: REQUEST });
-    expect(r.out).toContain('where the user meets it');
+    const r = await complete({ acChecks: [entry(1, ran)], request: REQUEST, guides: ['lane', 'panel'] });
+    expect(r.out).toContain('no validation guide for "panel"');
     expect(await stateOf(db, task.id)).toBe('validating');
-  });
-
-  it('accepts a test-only check that cites the stored answer on how to use it here', async () => {
-    const { entry: topic } = await addTopicEntry(db, { tags: ['validate'], text: 'Lane changes: no way to drive the live lane here; accept by spec with edge cases.', rule: 'Lane changes are accepted by spec.' });
-    await complete({ acChecks: [entry(1)] });
-    const r = await complete({ acChecks: [entry(1, { ...specOnly, acceptedWhyNot: `${topic.id.toString()} says the live lane cannot be driven here` })], request: REQUEST });
-    expect(r.out).not.toContain('where the user meets it');
-    expect(await stateOf(db, task.id)).toBe('done');
   });
 
   it('passes a verdict accepted by a run against the request', async () => {
@@ -166,11 +158,11 @@ describe('the validator accepts each criterion from the user seat', () => {
     const child = await insertTask(db, { title: 'child part', summary: 'child part', verify: 'child', parent: parent.id }, { embedding: ZERO_EMBEDDING });
     const kid = shortId(child.id);
     const psid = shortId(parent.id);
-    await step(db, { page: 'complete', task: kid, evidence: 'built', check: CHECK, acChecks: [entry(1)] });
-    await step(db, { page: 'complete', task: kid, evidence: 're-ran', check: CHECK, acChecks: [entry(1, ran)], request: REQUEST });
+    await step(db, { page: 'complete', task: kid, evidence: 'built', check: CHECK, guides: ['lane'], acChecks: [entry(1)] });
+    await step(db, { page: 'complete', task: kid, evidence: 're-ran', check: CHECK, guides: ['lane'], acChecks: [entry(1, ran)], request: REQUEST });
     expect(await stateOf(db, child.id)).toBe('done');
-    await step(db, { page: 'complete', task: psid, evidence: 'glued', check: CHECK, acChecks: [entry(2)], acCoverage: [{ ac: 1, subtask: kid }] });
-    await step(db, { page: 'complete', task: psid, evidence: 're-ran glue', check: CHECK, acChecks: [entry(2, ran)], request: REQUEST });
+    await step(db, { page: 'complete', task: psid, evidence: 'glued', check: CHECK, guides: ['lane'], acChecks: [entry(2)], acCoverage: [{ ac: 1, subtask: kid }] });
+    await step(db, { page: 'complete', task: psid, evidence: 're-ran glue', check: CHECK, guides: ['lane'], acChecks: [entry(2, ran)], request: REQUEST });
     expect(await stateOf(db, parent.id)).toBe('done');
   });
 });

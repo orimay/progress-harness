@@ -9,6 +9,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask, listTasksAwaitingValidation } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * The `validating` state — the gap between "a worker says it is finished" and "it counts as
@@ -54,7 +55,7 @@ const complete = (sid: string, evidence: string): unknown => ({
   page: 'complete',
   task: sid,
   evidence,
-  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
   check: 'node -e "process.exit(0)"',
   acChecks: [
     {
@@ -71,6 +72,7 @@ describe('the validating state', () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {

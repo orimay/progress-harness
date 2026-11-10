@@ -11,6 +11,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * The footprint as the two lanes actually meet it: the builder's completion stamps the tree it
@@ -51,7 +52,7 @@ const complete = (sid: string, evidence: string): unknown => ({
   page: 'complete',
   task: sid,
   evidence,
-  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
   check: 'node -e "process.exit(0)"',
   acChecks: [
     { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the footprint round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -72,6 +73,7 @@ describe('the freshness footprint across a build-then-validate pair', () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {

@@ -1,5 +1,5 @@
 import type { Surreal } from 'surrealdb';
-import { pinRecipe, recipeHistory, recipesElsewhere, resolveRecipe } from './store.ts';
+import { pinRecipe, recipeHistory, recipesElsewhere, resolveRecipe, retireRecipe, storedVersion } from './store.ts';
 import { reuseRecipe, trialRecipe } from './trial.ts';
 
 /**
@@ -13,6 +13,8 @@ export interface RecipePageInput {
   expect?: number;
   trial?: string[];
   pin?: boolean;
+  /** Retire the op here: hidden from reads, history kept. Needs "expect" and "reason". */
+  retire?: boolean;
   revert?: number;
   reason?: string;
   uses?: string[];
@@ -76,6 +78,18 @@ export async function runRecipePage(db: Surreal, root: string, s: RecipePageInpu
     return 0;
   }
 
+  if (s.retire) {
+    const here = cur?.scope === root ? cur.version : 0;
+    if (!here) return refuse(`no recipe "${op}" at this folder to retire.`, `Read: {"page":"recipe","op":"${op}"}`);
+    const usage = `Send: {"page":"recipe","op":"${op}","retire":true,"expect":${here},"reason":"<where its content went>"}`;
+    if (s.expect !== here) return refuse(`"expect" must name the version you read (now ${here}).`, usage);
+    if (!s.reason?.trim()) return refuse('"reason" missing: say where its content went.', usage);
+    const r = await retireRecipe(db, { op, scope: root, expect: here, reason: s.reason.trim(), source: s.task ?? 'agent' });
+    if ('conflict' in r) return refuse(`version conflict: current is ${r.conflict.current}. Read again, decide again.`, usage);
+    console.log(`✓ "${op}" retired at version ${'version' in r ? r.version : here + 1}; its history stays readable here.`);
+    return 0;
+  }
+
   const writing = s.recipe !== undefined || s.revert !== undefined;
   if (writing) {
     const here = cur?.scope === root ? cur.version : 0;
@@ -107,6 +121,11 @@ export async function runRecipePage(db: Surreal, root: string, s: RecipePageInpu
   }
 
   if (!cur) {
+    const kept = await recipeHistory(db, op, root);
+    if (kept.length) {
+      console.log(`"${op}" is retired here; history:`);
+      for (const v of kept) console.log(`  v${v.version} by ${v.source}: ${v.reason} — ${show(v.body)}`);
+    }
     for (const h of await recipesElsewhere(db, op, root))
       console.log(`Learned in ${h.scope} (v${h.version}): ${show(h.body)} — reuse: {"page":"recipe","op":"${op}","reuse":"${h.scope}","trial":["<argv>"]}`);
     console.log(`No recipe "${op}" stored for this folder; seed (built-in) applies if it has one.`);
@@ -139,5 +158,5 @@ export async function runLearnPage(db: Surreal, root: string, s: RecipePageInput
       `"${op}" already exists here (version ${cur.version}): learn records new ops only.`,
       `Change it instead: {"page":"recipe","op":"${op}","recipe":<body>,"expect":${cur.version},"reason":"..","trial":[..]}`,
     );
-  return write(db, root, s, op, s.recipe, 0);
+  return write(db, root, s, op, s.recipe, await storedVersion(db, op, root));
 }

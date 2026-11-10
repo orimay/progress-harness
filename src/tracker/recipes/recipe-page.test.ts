@@ -123,6 +123,25 @@ describe('recipe page', () => {
     expect(out).toMatch(/current: "v1"|body: "v1"/);
   });
 
+  // USER, 2026-11-10: guides get merged, split and retired; nothing may be lost.
+  it('retire hides the op, keeps its history, and a later learn starts it again', async () => {
+    const r = await step({ page: 'recipe', op: 'fakeOp', retire: true, expect: 1, reason: 'merged into otherOp' });
+    expect(r.code).toBe(0);
+    expect(await read()).toMatch(/no recipe/i);
+    expect(await read()).toContain('retired');
+    expect(await read()).toContain('"v1"');
+    expect((await step({ page: 'learn', op: 'fakeOp', recipe: 'v3', reason: 'split back out', trial: tool('ok.sh', 0) })).code).toBe(0);
+    const out = await read();
+    expect(out).toContain('version 3');
+    expect(out).toContain('"v3"');
+  });
+
+  it('retire needs the current version and a reason', async () => {
+    expect((await step({ page: 'recipe', op: 'fakeOp', retire: true, reason: 'x' })).code).not.toBe(0);
+    expect((await step({ page: 'recipe', op: 'fakeOp', retire: true, expect: 1 })).code).not.toBe(0);
+    expect(await read()).toContain('version 1');
+  });
+
   it('revert to missing version is refused', async () => {
     const r = await step({ page: 'recipe', op: 'fakeOp', revert: 9, expect: 1, reason: 'x', trial: tool('ok.sh', 0) });
     expect(r.code).not.toBe(0);

@@ -10,6 +10,7 @@ import { getChildren, insertTask, nextLeaf } from './db/tasks.ts';
 import { addTopicEntry } from './db/topics.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * What a HARNESS LANE WORKER is allowed to do with itself — the two defects measured live on
@@ -68,6 +69,7 @@ describe('lane discipline for harness workers', () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -189,7 +191,7 @@ describe('lane discipline for harness workers', () => {
     const complete = {
       page: 'complete',
       task: shortId(child.id),
-      request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'did the piece and ran its check',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'did the piece and ran its check',
       check: 'node -e "process.exit(0)"',
       acChecks: [
         { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -199,7 +201,7 @@ describe('lane discipline for harness workers', () => {
     // A child still awaiting validation is NOT finished, so the parent stays behind it.
     expect((await readTask(db, child)).state).toBe('validating');
     expect(String((await nextLeaf(db))?.id)).not.toBe(String(task.id));
-    await step(db, { ...complete, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-checked it myself against the artifact' });
+    await step(db, { ...complete, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-checked it myself against the artifact' });
     expect((await readTask(db, child)).state).toBe('done');
     // …and with the round finished it comes back to whoever is spawned next, to gather the result
     // and either file another round or finish.
@@ -256,7 +258,7 @@ describe('lane discipline for harness workers', () => {
     const complete = {
       page: 'complete',
       task: shortId(task.id),
-      request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built it and ran the check',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'built it and ran the check',
       check: 'node -e "process.exit(0)"',
       acChecks: [
         { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -266,7 +268,7 @@ describe('lane discipline for harness workers', () => {
     expect(built.out.join('\n')).toContain('Next in pool');
 
     process.env.HARNESS_WORKER = 'validate';
-    const validated = await step(db, { ...complete, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the check myself' });
+    const validated = await step(db, { ...complete, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the check myself' });
     expect(validated.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
     expect(validated.out.join('\n')).not.toContain('Next in pool');

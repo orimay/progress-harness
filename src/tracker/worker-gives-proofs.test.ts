@@ -11,6 +11,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * USER, 2026-10-14 (note dxed0aff): a worker cannot mark a criterion passed, it can only add
@@ -66,7 +67,7 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 const complete = (sid: string): unknown => ({
   page: 'complete',
   task: sid,
-  request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'changed the one export and re-ran the command that would fail without it',
+  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'changed the one export and re-ran the command that would fail without it',
   check: 'node -e "process.exit(0)"',
   acChecks: [
     { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the export is there', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -84,6 +85,7 @@ describe("a worker's completion", () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
     execFileSync(SEED.vcs.name, ['reset', '-q', '--hard', BASE], { cwd: ROOT });
     execFileSync(SEED.vcs.name, ['clean', '-qfd'], { cwd: ROOT });
   });

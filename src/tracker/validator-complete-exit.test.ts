@@ -8,6 +8,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /** Audit 2026-10-25: ~45 passing validator verdicts came back as `Exit code 1`. */
 
@@ -37,13 +38,14 @@ describe('a validator verdict', () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     delete process.env.HARNESS_WORKER;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
     const task = await insertTask(
       db,
       { title: 't', summary: 't', verify: 'both hold', acs: ['the check exits 0', 'the check still exits 0'] },
       { embedding: ZERO_EMBEDDING },
     );
     sid = shortId(task.id);
-    const first = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'did it', check: CHECK, acChecks: [proven(1), proven(2)] });
+    const first = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'did it', check: CHECK, acChecks: [proven(1), proven(2)] });
     expect(first.code, first.out).toBe(0);
     process.env.HARNESS_WORKER = 'validate';
   });
@@ -57,13 +59,13 @@ describe('a validator verdict', () => {
   });
 
   it('that passes exits 0', async () => {
-    const { code, out } = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran', check: CHECK, acChecks: [proven(1), proven(2)] });
+    const { code, out } = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran', check: CHECK, acChecks: [proven(1), proven(2)] });
     expect(out).toContain('task is DONE');
     expect(code).toBe(0);
   });
 
   it('that is refused still exits non-zero', async () => {
-    const { code, out } = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran', check: CHECK, acChecks: [proven(1)] });
+    const { code, out } = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran', check: CHECK, acChecks: [proven(1)] });
     expect(out).not.toContain('task is DONE');
     expect(code).not.toBe(0);
   });
@@ -79,6 +81,7 @@ describe('a criterion the worker could only judge', () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     delete process.env.HARNESS_WORKER;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
     const task = await insertTask(
       db,
       { title: 't', summary: 't', verify: 'both hold', acs: ['the check exits 0', 'the label reads well'] },
@@ -87,7 +90,7 @@ describe('a criterion the worker could only judge', () => {
     sid = shortId(task.id);
     taskId = task.id;
     const judged = { ac: 2, checked: 'looked at the label on screen', result: 'reads "Save"', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 1 };
-    const first = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'did it', check: CHECK, acChecks: [proven(1), judged] });
+    const first = await step(db, { page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'did it', check: CHECK, acChecks: [proven(1), judged] });
     expect(first.code, first.out).toBe(0);
     process.env.HARNESS_WORKER = 'validate';
   });
@@ -121,7 +124,7 @@ describe('a criterion the worker could only judge', () => {
     process.env.HARNESS_WORKER = 'validate';
     expect((await step(db, { page: 'start', task: sid })).out).not.toContain('by judgement only');
     const verdict = await step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran', check: CHECK,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran', check: CHECK,
       acChecks: [proven(1), { ac: 2, checked: 'user confirmed the label on screen', result: 'user answered: it reads Save', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });
     expect(verdict.out).toContain('task is DONE');

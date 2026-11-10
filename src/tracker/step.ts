@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
 import { type Static, Type } from 'typebox';
 import { Value } from 'typebox/value';
@@ -29,7 +29,7 @@ import {
   activeRecipes,
   useRecipes,
 } from './checkspace.ts';
-import { loadRecipes } from './recipes/store.ts';
+import { listRecipes, loadRecipes, resolveRecipe } from './recipes/store.ts';
 import { runIngestPage } from './recipes/ingest.ts';
 import { runLearnPage, runRecipePage } from './recipes/pages.ts';
 import { ensureParallelResearch, PARALLEL_HELP, type ParallelPageInput, runParallelPage } from './parallel-page.ts';
@@ -491,6 +491,7 @@ interface StepState {
   expect?: number;
   trial?: string[];
   pin?: boolean;
+  retire?: boolean;
   revert?: number;
   /** `recipe` only: project folder whose recipe to reuse here. */
   reuse?: string;
@@ -603,6 +604,8 @@ interface StepState {
   userEffect?: string;
   /** Validator verdict only: how the delivery fulfils the originating request, judged against it. */
   request?: string;
+  /** Validator verdict: the folder whose "validate" recipe it followed. */
+  guides?: string[];
   /** `complete` only, when `task.pending_review` is set (new AC/context arrived mid-progress —
    * see TaskRecord.pending_review): explicit confirmation the worker re-read the change and
    * reconciled against it. Required before `complete` will clear the flag and move to `done`. */
@@ -881,6 +884,7 @@ const StepSchema = Type.Object(
     expect: Type.Optional(Type.Integer({ minimum: 0 })),
     trial: Type.Optional(Type.Array(Type.String())),
     pin: Type.Optional(Type.Boolean()),
+    retire: Type.Optional(Type.Boolean()),
     revert: Type.Optional(Type.Integer({ minimum: 1 })),
     uses: Type.Optional(Type.Array(Type.String())),
     reuse: Type.Optional(Type.String()),
@@ -927,6 +931,7 @@ const StepSchema = Type.Object(
     subtreeOwned: Type.Optional(Type.Boolean()),
     userEffect: Type.Optional(Type.String()),
     request: Type.Optional(Type.String()),
+    guides: Type.Optional(Type.Array(Type.String())),
     acknowledgeReview: Type.Optional(Type.Boolean()),
     at: Type.Optional(Type.String()),
     done: Type.Optional(Type.Boolean()),
@@ -1459,6 +1464,7 @@ const PAGE_FIELDS = {
     'userEffect',
     'acknowledgeReview',
     'request',
+    'guides',
     'allMessages',
   ],
   'answer': ['task', 'question', 'answer'],
@@ -1492,7 +1498,7 @@ const PAGE_FIELDS = {
   'moment': ['task', 'at'],
   'lane-rules': ['role'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
-  'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'revert', 'reason', 'uses', 'reuse'],
+  'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'retire', 'revert', 'reason', 'uses', 'reuse'],
   'learn': ['task', 'op', 'recipe', 'trial', 'reason', 'uses'],
   'parallel': ['task', 'repair', 'impossible', 'recipe', 'reason', 'project'],
   'ingest': ['task', 'source', 'proposals', 'approve', 'dismiss', 'fromUser'],
@@ -2344,10 +2350,29 @@ function acceptanceProblem(entry: AcCheck, userConfirmed: boolean): string | und
   return undefined;
 }
 
-/** Whether the text names a topic entry that exists ("topic:<id>"). */
-async function citesTopic(db: Surreal, text: string): Promise<boolean> {
-  for (const [, id] of text.matchAll(/topic:(\w+)/g)) if (await findTopicEntryById(db, id!)) return true;
-  return false;
+/** Validation guides: recipes named "validate:<use case>", one per kind of product a lane delivers. */
+const GUIDE_OP = 'validate:';
+
+/** Use case and first body line of each validation guide this project sees, nearest folder first. */
+async function guideTitles(db: Surreal): Promise<string[]> {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of await listRecipes(db, stepProjectRoot())) {
+    if (!r.op.startsWith(GUIDE_OP) || seen.has(r.op)) continue;
+    seen.add(r.op);
+    out.push(`${r.op.slice(GUIDE_OP.length)} — ${String(r.body).split('\n')[0]!.slice(0, 120)}`);
+  }
+  return out;
+}
+
+/** Why a verdict's "guides" do not each name a validation guide this project holds, or undefined. */
+async function guideProblem(db: Surreal, guides: string[] | undefined): Promise<string | undefined> {
+  const named = (guides ?? []).map(g => g.trim()).filter(Boolean);
+  if (!named.length) return 'this verdict names no validation guide ("guides").';
+  const root = stepProjectRoot();
+  const missing: string[] = [];
+  for (const g of named) if (!(await resolveRecipe(db, GUIDE_OP + g, root))) missing.push(g);
+  return missing.length ? `no validation guide for ${missing.map(m => `"${m}"`).join(', ')}.` : undefined;
 }
 
 /** A path-like token: something with a slash or a file extension. */
@@ -7991,19 +8016,26 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
             'looked = you looked at it; user = the user confirmed via a "confirmAcs" question) and, unless "run", "acceptedWhyNot":"<why a better kind was impossible>".',
           '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
         );
-      // 2026-11-10: eleven harness verdicts accepted user-reached criteria by reading tests alone.
-      // A test-only check of something the user meets stands only on a stored, user-editable
-      // answer for HOW to use such work here — so the search for a way is made once and reused.
-      if (v.acceptedBy === AcceptedBy.spec && (v.reachedFrom ?? '').trim() && !(await citesTopic(db, v.acceptedWhyNot ?? '')))
-        return promptError(
-          { ...acEcho, check: state.check },
-          `${sid}: criterion ${v.ac} is reached by the user (${v.reachedFrom}) but only a test checked it.`,
-          `Use it where the user meets it ("run" or "looked"). Read {"page":"topic","tag":"validate"} for a known way to use such work here. ` +
-            'None fits: find one, and file it so later validators reuse it: {"page":"topic","tag":"validate","text":"<what work it covers → how to use it here>","rule":"<one line>"}. ' +
-            'Found no way: ask the user how such work can be used (a question on this task), file their answer the same way. ' +
-            'Only when the stored entry says it cannot be used here: accept by "spec" — tests that cover its edges and failure path, stubbing only outer boundaries — with "acceptedWhyNot" citing that entry\'s "topic:<id>".',
-          '{"help":"topic"} = the topic index.',
-        );
+    }
+    // USER, 2026-11-10: eleven harness verdicts read code where the user would have used the work.
+    // Every verdict follows VALIDATION GUIDES: recipes "validate:<use case>", one per kind of product
+    // (a panel, a CLI page, a schema change…). The validator picks the ones matching this work,
+    // extends them, or files a new one when none matches; no reliable way found = ask the user.
+    const guided = await guideProblem(db, state.guides);
+    if (guided) {
+      const titles = await guideTitles(db);
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: ${guided}` + (titles.length ? `\nGuides held:\n${titles.map(t => `  ${t}`).join('\n')}` : '\nNo guides held yet.'),
+        'Read each guide matching this work: {"page":"recipe","op":"validate:<use case>"}. Follow them; check the lane followed them as best it could; name them: "guides":["<use case>", …]. ' +
+          'None matches, or one misses what this work needed: research how this kind of product is reliably exercised the way its user uses it. ' +
+          'Then, before changing any guide, read EVERY guide held (not only the matching titles) and settle the whole set: extend, merge, split, file new, retire ({"page":"recipe","op":"validate:<use case>","retire":true,"expect":<version>,"reason":"<where its content went>"}) — any combination, until each kind of product has exactly one guide, named by a broad use case, and nothing known is lost (move content before retiring what held it). ' +
+          'Revise: {"page":"recipe","op":"validate:<use case>","recipe":"<guide>","expect":<version>,"reason":"..","trial":[..]}; new: ' +
+          '{"page":"learn","op":"validate:<use case>","recipe":"<guide>","reason":"<what you found>","trial":["<argv proving the way works>"]}. ' +
+          'A guide is the approach a stranger needs to exercise this kind of product from the user seat: how to start it against throwaway state, how to drive it, where to look for the outcome, what a pass and a fail look like, traps found, and what to fall back to where the user seat is out of reach (follow each user story through the code paths it takes; check each edge case has a test mocking only outer boundaries). ' +
+          'No reliable way at all: ask the user how this kind of work can be validated (a question on this task) and stop until they answer; file their answer as the guide.',
+        '{"help":"recipe"} = reading and revising recipes.',
+      );
     }
     const request = (state.request ?? '').trim();
     if (request.length < 40 || vacuous(request))

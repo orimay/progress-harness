@@ -10,6 +10,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * msg 1iiri14g: a validator's verdict moves a task to done only when each criterion it answers is
@@ -42,7 +43,7 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 const verdict = (sid: string): unknown => ({
   page: 'complete',
   task: sid,
-  request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the command, looked at the label',
+  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the command, looked at the label',
   check: CHECK,
   acChecks: [
     { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -60,7 +61,7 @@ async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: str
   const sid = shortId(task.id);
   const v = verdict(sid) as { acChecks: object[] };
   // The builder declares the look as exception 1: no command can exist for it.
-  const built = await step(db, { ...v, acChecks: [v.acChecks[0], { ...v.acChecks[1], exception: 1 }], request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built the label' });
+  const built = await step(db, { ...v, acChecks: [v.acChecks[0], { ...v.acChecks[1], exception: 1 }], request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'built the label' });
   expect(built.code).toBe(0);
   expect((await readTask(db, task)).state).toBe('validating');
   return { task, sid };
@@ -74,6 +75,7 @@ describe("a validator's judgement-only verdict", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -153,6 +155,7 @@ describe("a validator's own judgement on a no-command criterion", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -165,7 +168,7 @@ describe("a validator's own judgement on a no-command criterion", () => {
   const judgedVerdict = (sid: string, judged: string): unknown => ({
     page: 'complete',
     task: sid,
-    request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the command, read the recorded audit',
+    request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the command, read the recorded audit',
     check: CHECK,
     acChecks: [
       { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -232,6 +235,7 @@ describe("a validator's read-only proof", () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     writeFileSync(file, 'STARTUP own blocks max 95 ms\n');
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -244,7 +248,7 @@ describe("a validator's read-only proof", () => {
   const readVerdict = (sid: string, check: string): unknown => ({
     page: 'complete',
     task: sid,
-    request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the command, grepped the startup log',
+    request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the command, grepped the startup log',
     check,
     acChecks: [
       { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -289,6 +293,7 @@ describe('a refused validator verdict on a past red step', () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -320,6 +325,7 @@ describe('a validator verdict naming commands absent from its check', () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -332,7 +338,7 @@ describe('a validator verdict naming commands absent from its check', () => {
   const absent = (sid: string, check: string, ac2: string): unknown => ({
     page: 'complete',
     task: sid,
-    request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran both',
+    request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran both',
     check,
     acChecks: [
       { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -396,6 +402,7 @@ describe('the validating start page', () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -434,6 +441,7 @@ describe('a validator verdict whose commands the check did not chain', () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -446,7 +454,7 @@ describe('a validator verdict whose commands the check did not chain', () => {
   const unchained = (sid: string, ac2: string): unknown => ({
     page: 'complete',
     task: sid,
-    request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran both',
+    request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran both',
     check: CHECK,
     acChecks: [
       { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -493,6 +501,7 @@ describe("a criterion saying every subtask is done", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -505,7 +514,7 @@ describe("a criterion saying every subtask is done", () => {
   const auditVerdict = (sid: string): unknown => ({
     page: 'complete',
     task: sid,
-    request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the suite, read the subtask list',
+    request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the suite, read the subtask list',
     check: CHECK,
     acChecks: [
       { ac: 1, checked: CHECK, result: 'exit 0, checklist sweep green', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -524,7 +533,7 @@ describe("a criterion saying every subtask is done", () => {
     for (let i = 1; i <= n; i++)
       bugs.push(await insertTask(db, { title: `C131 bug ${i}`, summary: `C131 bug ${i}`, parent: task.id, state: 'done' }, { embedding: ZERO_EMBEDDING }));
     const sid = shortId(task.id);
-    const built = await step(db, { ...(auditVerdict(sid) as object), request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'audited the panel' });
+    const built = await step(db, { ...(auditVerdict(sid) as object), request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'audited the panel' });
     expect(built.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('validating');
     return { task, sid, bugs };
@@ -566,7 +575,7 @@ describe("a criterion saying every subtask is done", () => {
       for (let i = 1; i <= 3; i++)
         await insertTask(db, { title: `bug ${i}`, summary: `bug ${i}`, parent: task.id, state: 'done' }, { embedding: ZERO_EMBEDDING });
       const sid = shortId(task.id);
-      expect((await step(db, { ...(verdict(sid) as object), request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'audited' })).code).toBe(0);
+      expect((await step(db, { ...(verdict(sid) as object), request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'audited' })).code).toBe(0);
       const asked = await step(db, { page: 'question', task: sid, confirmAcs: [2], unclear: 'which list', ask: 'Confirm?', verify: 'x', summary: 'Confirm bugs done' });
       expect(asked.code).not.toBe(0);
       expect(asked.out).toContain('Tracker proves it');
@@ -603,7 +612,7 @@ describe("a criterion saying every subtask is done", () => {
     await insertTask(db, { title: 'child', summary: 'child', parent: task.id, state: 'done' }, { embedding: ZERO_EMBEDDING });
     const sid = shortId(task.id);
     const v = verdict(sid) as { acChecks: object[] };
-    await step(db, { ...v, acChecks: [v.acChecks[0], { ...v.acChecks[1], exception: 1 }], request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'wrote docs' });
+    await step(db, { ...v, acChecks: [v.acChecks[0], { ...v.acChecks[1], exception: 1 }], request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'wrote docs' });
     const refused = await step(db, verdict(sid));
     expect(refused.out).toContain('verdict rests on judgement for AC 2');
   });

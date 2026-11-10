@@ -22,7 +22,7 @@ describe('the validate brief', () => {
     expect(validateTail).toContain('"check" (shell cmd, exit 0 = done');
     expect(validateTail).toContain('"acChecks" — ONE entry per criterion');
     expect(validateTail).toContain(
-      '{"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","request":"<asked → what delivery does for it>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>","accepted":"<did from user seat → saw>","acceptedBy":"run"}]}',
+      '{"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","request":"<asked → what delivery does for it>","guides":["<use case>"],"acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>","accepted":"<did from user seat → saw>","acceptedBy":"run"}]}',
     );
   });
 

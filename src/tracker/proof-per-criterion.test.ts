@@ -12,6 +12,7 @@ import { insertMessage } from './db/messages.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * Every criterion carries its own proof (task 3s1sfe52nl5n77chfino): one proven criterion no longer
@@ -50,6 +51,7 @@ describe('each criterion needs its own proof', () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
     task = await insertTask(
       db,
       { title: 'cut suite time', summary: 'cut suite time', verify: 'suite faster', acs: ['suite is faster', 'no test fails'] },
@@ -65,7 +67,7 @@ describe('each criterion needs its own proof', () => {
 
   const toValidating = () =>
     step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'ran it', check: RUNS,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'ran it', check: RUNS,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, 80s', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }, { ac: 2, checked: RUNS, result: 'exit 0, 0 failed', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });
 
@@ -83,7 +85,7 @@ describe('each criterion needs its own proof', () => {
 
   it('builder: one run no longer carries a criterion proven by a read', async () => {
     const r = await step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'ran it', check: `${RUNS} && ${READ_FACT}`,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'ran it', check: `${RUNS} && ${READ_FACT}`,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });
     expect(r.out).toContain('AC 2 has no run-based proof');
@@ -92,7 +94,7 @@ describe('each criterion needs its own proof', () => {
 
   it('builder: a read passes when it names exception 2 on a file the work did not write', async () => {
     const r = await step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'ran it', check: `${RUNS} && ${READ_FACT}`,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'ran it', check: `${RUNS} && ${READ_FACT}`,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 2 }],
     });
     expect(r.code).toBe(0);
@@ -101,7 +103,7 @@ describe('each criterion needs its own proof', () => {
 
   it('builder: exception 3 is never proof', async () => {
     const r = await step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'ran it', check: `${RUNS} && ${READ_OWN}`,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'ran it', check: `${RUNS} && ${READ_OWN}`,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }, { ac: 2, checked: READ_OWN, result: 'line 1 holds x', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 3 }],
     });
     expect(r.out).toContain('AC 2 has no run-based proof');
@@ -110,7 +112,7 @@ describe('each criterion needs its own proof', () => {
   it('validator: a read with no exception is refused', async () => {
     await toValidating();
     const r = await step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'approve', check: `${RUNS} && ${READ_FACT}`,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'approve', check: `${RUNS} && ${READ_FACT}`,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });
     expect(r.out).toContain('AC 2 has no run-based proof');
@@ -124,7 +126,7 @@ describe('each criterion needs its own proof', () => {
     execSync(`${SEED.vcs.name} add leads.md && ${VCS_CMD} commit -qm leads`, { cwd: ROOT });
     await toValidating();
     const r = await step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'approve', check: `${RUNS} && ${READ_OWN}`,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'approve', check: `${RUNS} && ${READ_OWN}`,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }, { ac: 2, checked: READ_OWN, result: 'line 1 holds x', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 2 }],
     });
     expect(r.out).toContain('reads leads.md, a file the work wrote');
@@ -134,7 +136,7 @@ describe('each criterion needs its own proof', () => {
   it('validator: an exception-2 read of an untouched file is accepted', async () => {
     await toValidating();
     const r = await step(db, {
-      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'approve', check: `${RUNS} && ${READ_FACT}`,
+      page: 'complete', task: sid, request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'approve', check: `${RUNS} && ${READ_FACT}`,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 2 }],
     });
     expect(r.code).toBe(0);

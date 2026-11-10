@@ -9,6 +9,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * USER, 2026-10-14 (note dx66af83): a validator restarted, say on another model, goes on from the
@@ -50,7 +51,7 @@ async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: str
   const built = await step(db, {
     page: 'complete',
     task: sid,
-    request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 'built both',
+    request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'built both',
     check: FIRST,
     acChecks: [
       { ac: 1, checked: FIRST, result: 'exit 0, first runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
@@ -76,6 +77,7 @@ describe("a validator's own criterion records", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
@@ -100,7 +102,7 @@ describe("a validator's own criterion records", () => {
     const passed = await step(db, {
       page: 'complete',
       task: sid,
-      request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran both',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran both',
       check: `${FIRST} && ${SECOND}`,
       acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });
@@ -114,7 +116,7 @@ describe("a validator's own criterion records", () => {
     const passed = await step(db, {
       page: 'complete',
       task: sid,
-      request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran the second',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the second',
       check: SECOND,
       acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });
@@ -144,7 +146,7 @@ describe("a validator's own criterion records", () => {
     await step(db, {
       page: 'complete',
       task: sid,
-      request: 'the user asked for this change; ran the product and saw it do exactly that', evidence: 're-ran both',
+      request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran both',
       check: `${FIRST} && ${SECOND}`,
       acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
     });

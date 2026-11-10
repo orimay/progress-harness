@@ -9,6 +9,7 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
+import { MACHINE, reviseRecipe } from './recipes/store.ts';
 
 /**
  * msg axaw7buj: a parent criterion carried by a subtask its OWN validator passed is trusted on that
@@ -41,7 +42,7 @@ const complete = (sid: string, evidence: string, extra: Record<string, unknown>)
   page: 'complete',
   task: sid,
   evidence,
-  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
   check: CHECK,
   ...extra,
 });
@@ -90,6 +91,7 @@ describe("a parent's validator and its subtasks", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
+    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
   });
 
   afterEach(async () => {
