@@ -99,7 +99,7 @@ describe('complete carrying acknowledgeReview and acChecks, heavy slot held else
       acknowledgeReview: true,
       evidence: 'Measured **all** screens.\n- one\n- two',
       check,
-      acChecks: [{ ac: 1, checked: check, result: '1 file, 1 test passed', reachedFrom: 'apps/pwa → Events page' }],
+      acChecks: [{ ac: 1, checked: check, result: '1 file, 1 test passed', reachedFrom: 'app/main → Events page' }],
     };
     const t0 = Date.now();
     await step(db, payload); // first send may stop on end rules; the re-send reaches the check
