@@ -147,6 +147,48 @@ describe('slow check queued on pinned snapshot', () => {
     expect(Date.parse(rows[0]!.queuedAt)).toBeLessThanOrEqual(Date.parse(rows[0]!.at));
   }, slow(60_000));
 
+  async function queueReady(): Promise<TaskRecord> {
+    const task = await insertTask(db, { title: 'moved', summary: 'moved', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
+    await step(db, { page: 'start', task: shortId(task.id) });
+    expect((await complete(db, task)).out).toContain('NOT completed'); // inline, teaches duration
+    writeFileSync(join(root, 'ready'), '');
+    vcs(root, 'add', '.');
+    vcs(root, 'commit', '-m', 'ready');
+    expect((await complete(db, task)).out).toContain('queued on pinned snapshot');
+    return task;
+  }
+
+  /** Another lane commits while the check runs: the tree no longer matches the pinned snapshot. */
+  function treeMoves(): void {
+    writeFileSync(join(root, 'other-lane'), 'x');
+    vcs(root, 'add', '.');
+    vcs(root, 'commit', '-m', 'other lane');
+  }
+
+  it('a passed check completes its task even when the tree moved after queueing', async () => {
+    const task = await queueReady();
+    treeMoves();
+    expect(await judgeUntil(db, async () => (await getTask(db, task.id))?.state === 'validating')).toBe(true);
+    expect(runs()).toBe(2); // one inline, one queued — never queued again
+  }, slow(60_000));
+
+  it('a re-sent complete after a pass completes from the stored result, not a new queue', async () => {
+    const task = await queueReady();
+    const pinned = join(root, '.guide', 'checkspace', 'pinned');
+    const file = (ext: string) => execFileSync('sh', ['-c', `ls "${pinned}"/*${ext} 2>/dev/null || true`], { encoding: 'utf8' }).trim();
+    expect(await waitFor(() => file('.result.json') !== '', 15_000)).toBe(true);
+    // The judge settled the pass, but the task was left in progress (as on the live board).
+    const job = file('.job.json');
+    writeFileSync(job, JSON.stringify({ ...JSON.parse(readFileSync(job, 'utf8')), state: 'passed' }));
+    treeMoves();
+    await step(db, { page: 'start', task: shortId(task.id) });
+    expect((await getTask(db, task.id))?.state).toBe('in_progress');
+    const again = await complete(db, task);
+    expect(again.out).not.toContain('queued on pinned snapshot');
+    expect((await getTask(db, task.id))?.state).toBe('validating');
+    expect(runs()).toBe(2);
+  }, slow(60_000));
+
   async function queueFailing(): Promise<TaskRecord> {
     const task = await insertTask(db, { title: 'red', summary: 'red', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
     await step(db, { page: 'start', task: shortId(task.id) });

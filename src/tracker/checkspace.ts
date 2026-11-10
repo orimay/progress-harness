@@ -753,6 +753,20 @@ export function pinnedResult(root: string, cmd: string, footprint: string): Chec
   return readRun(root, cmd, pinnedDir(root, cmd, footprint));
 }
 
+/**
+ * The passing run this task's own queued check already landed for this command, on whatever tree
+ * it pinned. The tree moving on afterwards (another lane's commit) must not throw the pass away and
+ * queue the check again: the pass is what the deferral promised would complete the task.
+ */
+export function passedRunForTask(root: string, task: string, cmd: string): CheckRun | null {
+  for (const { dir, job } of readJobs(root)) {
+    if (job.task !== task || job.cmd.trim() !== cmd.trim()) continue;
+    const run = readRun(root, cmd, dir);
+    if (run?.ok) return run;
+  }
+  return null;
+}
+
 function readRun(root: string, cmd: string, dir: string): CheckRun | null {
   try {
     const r = JSON.parse(readFileSync(`${dir}.result.json`, 'utf8')) as { exitCode: number; ms: number; output: string };

@@ -15,6 +15,7 @@ import type {
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
 import {
   isSlowCheck,
+  passedRunForTask,
   pinnedResult,
   pendingSlowChecks,
   queueSlowCheck,
@@ -8151,7 +8152,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // A check learnt SLOW runs off the lane, on a pinned snapshot of this exact tree — see
   // checkspace.ts. The task waits deferred; a re-sent complete on the same tree takes the result.
   const pinFootprint = assembledRun ? null : treeFootprint(root);
-  const pinned = pinFootprint ? pinnedResult(root, state.check, formatFootprint(pinFootprint)) : null;
+  const pinned = pinFootprint
+    ? (pinnedResult(root, state.check, formatFootprint(pinFootprint)) ?? passedRunForTask(root, task.id.toString(), state.check))
+    : null;
   if (!assembledRun && !pinned && pinFootprint && task.state === 'in_progress' && isSlowCheck(root, state.check)) {
     const waitsOn = queueSlowCheck(root, state.check, formatFootprint(pinFootprint), {
       task: task.id.toString(),
