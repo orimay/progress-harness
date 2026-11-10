@@ -37,6 +37,8 @@ import {
 } from './same-way-exits.ts';
 import { slow } from '../test-scale.ts';
 import { RECIPE_PATH } from '../engine/isolation-recipe.ts';
+import { parallelStatus } from '../engine/parallel-guard.ts';
+import { parallelBlocks } from '../engine/parallel-brief.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give: a
@@ -2327,11 +2329,13 @@ describe('task supervisor — validated lane changes land through the weave lane
     if (recipe) writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe));
     return dir;
   };
-  type Work = { tag: string; file: string; text: string; approve?: boolean; slow?: number };
+  type Work = { tag: string; file: string; text: string; approve?: boolean; slow?: number; runs?: number; after?: string };
   const run = async (dir: string, work: Work[]) => {
     const byTitle = new Map(work.map((w, i) => [`weave ${i}`, w]));
     const verdicts: { text: string; cwd: string; sourceHad: string }[] = [];
     const seenMidEdit = new Map<string, string>();
+    const cwds = new Map<string, string>();
+    const edited = new Set<string>();
     let live = 0;
     let maxLive = 0;
     let finished = 0;
@@ -2340,14 +2344,17 @@ describe('task supervisor — validated lane changes land through the weave lane
     const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
       const w = byTitle.get(String(task.title))!;
       maxLive = Math.max(maxLive, ++live);
+      cwds.set(w.text, cwd!);
       try {
         writeFileSync(join(cwd!, w.file), w.text);
         await settle(w.slow ?? 300);
+        if (w.after) await until(() => edited.has(w.after!), 15_000);
         // Still mid-edit: whatever landed meanwhile must not have reached this space.
         const other = w.file === 'a.txt' ? 'b.txt' : 'a.txt';
         seenMidEdit.set(w.text, readFileSync(join(cwd!, other), 'utf8'));
         // What a real completion does: the task waits for the validator.
         await updateTaskFields(db, task.id as never, { state: 'validating' }, NO_EMBED);
+        edited.add(w.text);
         return TaskSpawn.worked;
       } finally {
         live--;
@@ -2364,7 +2371,7 @@ describe('task supervisor — validated lane changes land through the weave lane
     };
     const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, awaitVerdict, projectDir: dir, lanes: 2 });
     sup.start();
-    await until(() => finished >= work.length && sup.state() === TaskState.idle, 15_000);
+    await until(() => finished >= work.reduce((n, w) => n + (w.runs ?? 1), 0) && sup.state() === TaskState.idle, 15_000);
     await settle(500);
     await sup.stop();
     const landLog = (() => {
@@ -2374,7 +2381,7 @@ describe('task supervisor — validated lane changes land through the weave lane
         return [];
       }
     })();
-    return { verdicts, seenMidEdit, maxLive, landLog };
+    return { verdicts, seenMidEdit, maxLive, landLog, cwds };
   };
 
   it('two concurrent lanes are each validated in their own space, then land one at a time', async () => {
@@ -2440,5 +2447,105 @@ describe('task supervisor — validated lane changes land through the weave lane
     expect(r.maxLive).toBe(1);
     expect(r.verdicts).toEqual([]);
     expect(r.landLog).toEqual([]);
+  });
+  const repairs = async () =>
+    (await db.query<[{ summary: string; title: string }[]]>("SELECT summary, title FROM task WHERE string::contains(summary, 'Repair isolation recipe')"))[0];
+
+  it.each([
+    ['A', ['a.txt', 'b.txt']],
+    ['B', ['b.txt', 'a.txt']],
+  ])('validated changes land one at a time, first handed back first (%s first)', async (first, order) => {
+    const dir = project({ ...RECIPE, contribute: `${RECIPE.contribute} && ${changed} >> "$GUIDE_SOURCE/.guide/order.log"` });
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n', ...(first === 'B' && { after: 'from B\n' }) },
+      { tag: 'area-b', file: 'b.txt', text: 'from B\n', ...(first === 'A' && { after: 'from A\n' }) },
+    ]);
+    const landed = readFileSync(join(dir, '.guide', 'order.log'), 'utf8').trim().split('\n');
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.maxLive).toBe(2);
+    expect(r.landLog).toEqual(['in', 'out', 'in', 'out']);
+    expect(landed).toEqual(order);
+  });
+
+  it('a clean landing reruns its checks in the space first; green keeps the approval', async () => {
+    const dir = project({ ...RECIPE, rerun: 'mkdir -p "$GUIDE_SOURCE/.guide"; echo "rerun $(cat "$GUIDE_SPACE/a.txt")" >> "$GUIDE_SOURCE/.guide/land.log"' });
+    const r = await run(dir, [{ tag: 'area-a', file: 'a.txt', text: 'from A\n' }]);
+    const [row] = (await db.query<[{ state: string }[]]>("SELECT state FROM task WHERE title = 'weave 0'"))[0];
+    const a = readFileSync(join(dir, 'a.txt'), 'utf8');
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.landLog).toEqual(['rerun from A', 'in', 'out']);
+    expect(r.verdicts).toHaveLength(1);
+    expect(row.state).toBe('done');
+    expect(a).toBe('from A\n');
+  });
+
+  it('a red rerun does not land the change: the task reopens and lands after a green one', async () => {
+    const dir = project({ ...RECIPE, rerun: 'if [ -f "$GUIDE_SOURCE/.guide/red" ]; then rm "$GUIDE_SOURCE/.guide/red"; exit 1; fi' });
+    writeFileSync(join(dir, '.guide', 'red'), '');
+    const r = await run(dir, [{ tag: 'area-a', file: 'a.txt', text: 'from A\n', runs: 2 }]);
+    const a = readFileSync(join(dir, 'a.txt'), 'utf8');
+    const status = parallelStatus(dir);
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.verdicts).toHaveLength(2);
+    expect(r.landLog).toEqual(['in', 'out']);
+    expect(a).toBe('from A\n');
+    expect(status.parallel).toBe(true);
+  });
+
+  it('a hand-back failure switches parallel off, drains the lane in flight through the weave, then runs one lane, and files a repair task', async () => {
+    const dir = project({ ...RECIPE, contribute: `if [ -f "$GUIDE_SOURCE/.guide/break" ]; then rm "$GUIDE_SOURCE/.guide/break"; echo broken; exit 1; fi; ${RECIPE.contribute}` });
+    writeFileSync(join(dir, '.guide', 'break'), '');
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n', slow: 100 },
+      { tag: 'area-b', file: 'b.txt', text: 'from B\n', slow: 2500 },
+      { tag: 'area-c', file: 'a.txt', text: 'from C\n', slow: 100 },
+    ]);
+    const src = [readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')];
+    const status = parallelStatus(dir);
+    const blocks = parallelBlocks(dir);
+    const filed = await repairs();
+    rmSync(dir, { recursive: true, force: true });
+    expect(status.parallel).toBe(false);
+    // B was in flight: it still landed through the weave lane.
+    expect(r.landLog).toEqual(['in', 'out']);
+    expect(src[1]).toBe('from B\n');
+    // C started only after the drain: in the real tree, with B already in the source.
+    expect(r.cwds.get('from C\n')).toBe(dir);
+    expect(r.seenMidEdit.get('from C\n')).toBe('from B\n');
+    expect(src[0]).toBe('from C\n');
+    expect(filed).toHaveLength(1);
+    expect(filed[0].title).toContain('broken');
+    expect(blocks).toEqual([]);
+  });
+
+  it('a weave that died mid-hand-back switches parallel off at start and files a repair task', async () => {
+    const dir = project();
+    const dead = spawnSync('true').pid!;
+    writeFileSync(join(dir, '.guide', 'weave-landing.json'), JSON.stringify({ task: 'task:gone', pid: dead }));
+    const r = await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n' },
+      { tag: 'area-b', file: 'b.txt', text: 'from B\n' },
+    ]);
+    const status = parallelStatus(dir);
+    const filed = await repairs();
+    rmSync(dir, { recursive: true, force: true });
+    expect(status.parallel).toBe(false);
+    expect(r.maxLive).toBe(1);
+    expect([...r.cwds.values()]).toEqual([dir, dir]);
+    expect(filed).toHaveLength(1);
+    expect(filed[0].title).toContain('task:gone');
+  });
+
+  it('a single conflict does not switch parallel off', async () => {
+    const dir = project();
+    await run(dir, [
+      { tag: 'area-a', file: 'a.txt', text: 'from A\n', slow: 100 },
+      { tag: 'area-b', file: 'a.txt', text: 'from B\n', slow: 600 },
+    ]);
+    const status = parallelStatus(dir);
+    const filed = await repairs();
+    rmSync(dir, { recursive: true, force: true });
+    expect(status.parallel).toBe(true);
+    expect(filed).toEqual([]);
   });
 });

@@ -12,7 +12,7 @@
  * The harness knows no tool: it only runs these commands and reads exit code and output. Before
  * any lane beyond the first is allowed, the recipe must pass `selfTest` on a scratch source.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../shared/low-priority.ts';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,8 @@ export interface IsolationRecipe {
   contribute: string;
   conflict: string;
   resolve?: string;
+  /** Reruns the change's affected checks in its space before hand-back; red = the change does not land. */
+  rerun?: string;
 }
 
 export interface LaneCapacity {

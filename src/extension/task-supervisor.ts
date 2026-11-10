@@ -88,11 +88,12 @@ import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 import { SERVER_ERROR_WAIT_MS } from './server-error.ts';
 import { laneCapacity } from '../engine/isolation-recipe.ts';
-import { recordSetupCost } from '../engine/parallel-guard.ts';
+import { parallelStatus, recordSetupCost } from '../engine/parallel-guard.ts';
 import {
   type LaneTask,
   overlaps,
   type ResolutionVerdict,
+  checkDeadWeave,
   cleanOrphanSpaces,
   runLanes,
   WeaveLane,
@@ -821,6 +822,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         await adopted.done.catch(() => undefined);
         continue;
       }
+      // Parallel switched off mid-run: drain — no new spawn until lanes in flight have landed, then one lane.
+      if (lanes > 1 && deps.projectDir && !parallelStatus(deps.projectDir).parallel) lanes = 1;
       // Every lane taken: a worker ending calls `drain` again.
       if (running.size >= lanes) return;
       if (Date.now() < heldUntil) return;
@@ -932,6 +935,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     const db = await deps.connect();
     await setTaskState(db, new RecordId('task', id.replace(/^task:/, '')), 'open');
   };
+  const fileRepairTask = async (t: { summary: string; ask: string }): Promise<string> => {
+    const row = await insertTask(await deps.connect(), { title: t.ask, summary: t.summary, verify: 'Recipe self-test passes and parallel is on again, or an impossible-verdict is recorded.' });
+    return String(row.id);
+  };
   const spawnInLane = async (task: TaskRecord): Promise<TaskSpawn> => {
     if (!deps.projectDir) return deps.spawn(task);
     let outcome = TaskSpawn.skipped as TaskSpawn;
@@ -941,10 +948,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       wanted: lanes,
       tasks: [areaOf(task)],
       // Hand-back broke: parallel is switched off and the evidence goes into a task on the board.
-      fileRepairTask: async t => {
-        const row = await insertTask(await deps.connect(), { title: t.ask, summary: t.summary, verify: 'Recipe self-test passes and parallel is on again, or an impossible-verdict is recorded.' });
-        return String(row.id);
-      },
+      fileRepairTask,
+      // A red rerun, or the review marking one task incompatible: only that task goes back to work.
+      onReopen: (id: string) => void reopen(id),
       spawn: async (_, cwd) => {
         outcome = await deps.spawn(task, cwd);
       },
@@ -960,8 +966,6 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         reviewResolution: deps.reviewResolution,
         // A call only the user can make lands in the tracker's lane_question table.
         questions: await deps.connect(),
-        // Only the task the review marked incompatible goes back to work; the others stay approved.
-        onReopen: (id: string) => void reopen(id),
       }),
     });
     if (result?.reopened || result?.held) return outcome;
@@ -1070,6 +1074,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       stopped = false;
       lanes = 1;
       if (deps.projectDir) {
+        checkDeadWeave(deps.projectDir, fileRepairTask);
         const cap = laneCapacity(deps.projectDir, deps.lanes ?? 1);
         lanes = cap.lanes;
         if (cap.failure === undefined && cap.setupCostMs !== undefined) recordSetupCost(deps.projectDir, cap.setupCostMs);
