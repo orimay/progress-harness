@@ -958,6 +958,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       ...(deps.weave && deps.reviewResolution && {
         weave: deps.weave,
         reviewResolution: deps.reviewResolution,
+        // A call only the user can make lands in the tracker's lane_question table.
+        questions: await deps.connect(),
         // Only the task the review marked incompatible goes back to work; the others stay approved.
         onReopen: (id: string) => void reopen(id),
       }),
