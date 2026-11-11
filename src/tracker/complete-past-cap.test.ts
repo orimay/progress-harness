@@ -37,10 +37,18 @@ async function readTask(db: Surreal, task: TaskRecord): Promise<TaskRecord> {
 
 const complete = (sid: string) => ({
   page: 'complete',
+  files: [],
   task: sid,
   evidence: 'fixed every spec',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, 4 passed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+  acChecks: [
+    {
+      ac: 1,
+      checked: 'node -e "process.exit(0)"',
+      result: 'exit 0, 4 passed',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+    },
+  ],
 });
 
 describe('complete past the context cap', () => {
@@ -62,7 +70,12 @@ describe('complete past the context cap', () => {
   const seed = (log: string[] = []) =>
     insertTask(
       db,
-      { title: 'Speed up ten specs', summary: 'Speed up ten specs', acs: ['each spec is faster'], work_log: log },
+      {
+        title: 'Speed up ten specs',
+        summary: 'Speed up ten specs',
+        acs: ['each spec is faster'],
+        work_log: log,
+      },
       { embedding: ZERO_EMBEDDING },
     );
 
@@ -81,7 +94,9 @@ describe('complete past the context cap', () => {
   });
 
   it('passes when the last progress entry says the work is done', async () => {
-    const task = await seed(['[2026-10-28T22:20:00.000Z] [task] [done] all ten specs fixed, suite green']);
+    const task = await seed([
+      '[2026-10-28T22:20:00.000Z] [task] [done] all ten specs fixed, suite green',
+    ]);
     const { code } = await step(db, complete(shortId(task.id)));
     expect(code).toBe(0);
     expect((await readTask(db, task)).state).not.toBe('open');
@@ -93,7 +108,14 @@ describe('complete past the context cap', () => {
     await step(db, {
       page: 'ac',
       task: sid,
-      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, 40 passed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+      acChecks: [
+        {
+          ac: 1,
+          checked: 'node -e "process.exit(0)"',
+          result: 'exit 0, 40 passed',
+          reachedFrom: 'src/extension/index.ts activate → code under test',
+        },
+      ],
     });
     const { code } = await step(db, complete(sid));
     expect(code).toBe(0);

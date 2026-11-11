@@ -33,12 +33,24 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 function complete(sid: string) {
   return {
     page: 'complete',
+    files: [],
     task: sid,
     evidence: 'report written, check run',
     check: 'node -e "process.exit(0)"',
     acChecks: [
-      { ac: 1, checked: 'grep -n "lead" src/report.md', result: 'line 4: the lead statement', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 },
-      { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed', reachedFrom: 'src/extension/index.ts activate → code under test' },
+      {
+        ac: 1,
+        checked: 'grep -n "lead" src/report.md',
+        result: 'line 4: the lead statement',
+        reachedFrom: 'src/extension/index.ts activate → code under test',
+        exception: 1,
+      },
+      {
+        ac: 2,
+        checked: 'node -e "process.exit(0)"',
+        result: 'exit 0, nothing printed',
+        reachedFrom: 'src/extension/index.ts activate → code under test',
+      },
     ],
   };
 }
@@ -76,7 +88,9 @@ describe('complete after work left out of the progress log', () => {
     now = Date.now();
     vi.useFakeTimers({ toFake: ['Date'], now });
     expect((await step(db, { page: 'start', task: sid })).code).toBe(0);
-    expect((await step(db, { page: 'progress', task: sid, text: 'wrote the report' })).code).toBe(0);
+    expect((await step(db, { page: 'progress', task: sid, text: 'wrote the report' })).code).toBe(
+      0,
+    );
   });
 
   afterEach(async () => {
@@ -93,13 +107,17 @@ describe('complete after work left out of the progress log', () => {
     const { code, out } = await step(db, complete(sid));
     expect(code).not.toBe(0);
     expect(out).toContain('13 min since last progress log');
-    expect(out).toContain(`Log it first, then re-send complete: {"page":"progress","task":"${sid}"`);
+    expect(out).toContain(
+      `Log it first, then re-send complete: {"page":"progress","task":"${sid}"`,
+    );
     expect(await stateOf(db, id)).toBe('in_progress');
   });
 
   it('completes once the stretch is logged', async () => {
     vi.setSystemTime(now + 13 * MIN);
-    expect((await step(db, { page: 'progress', task: sid, text: 'ran the check, all green' })).code).toBe(0);
+    expect(
+      (await step(db, { page: 'progress', task: sid, text: 'ran the check, all green' })).code,
+    ).toBe(0);
     const { code } = await step(db, complete(sid));
     expect(code).toBe(0);
     expect(await stateOf(db, id)).toBe('validating');
@@ -110,7 +128,9 @@ describe('complete after work left out of the progress log', () => {
     async page => {
       const loggedAt = new Date(now + 2 * MIN).toISOString();
       vi.setSystemTime(now + 2 * MIN);
-      expect((await step(db, { page: 'progress', task: sid, text: 'ran the check, all green' })).code).toBe(0);
+      expect(
+        (await step(db, { page: 'progress', task: sid, text: 'ran the check, all green' })).code,
+      ).toBe(0);
       vi.setSystemTime(now + 9 * MIN);
       expect((await step(db, complete(sid))).code).toBe(0);
 

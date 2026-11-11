@@ -1,4 +1,3 @@
-import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -10,6 +9,7 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
+import { SEED } from './recipes/seed.ts';
 import { runStep } from './step.ts';
 
 /**
@@ -38,7 +38,10 @@ async function stateOf(db: Surreal, task: TaskRecord): Promise<string> {
 }
 
 function vcs(root: string, ...args: string[]): void {
-  execFileSync(SEED.vcs.name, ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root, stdio: 'ignore' });
+  execFileSync(SEED.vcs.name, ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+    cwd: root,
+    stdio: 'ignore',
+  });
 }
 
 /** A VCS repo holding a package.json whose typecheck prints `TS_ERROR` and exits 2 when `fails`. */
@@ -57,10 +60,18 @@ function folder(fails: boolean): string {
 function complete(db: Surreal, task: TaskRecord) {
   return step(db, {
     page: 'complete',
+    files: [],
     task: shortId(task.id),
     evidence: 'the check ran',
     check: CHECK,
-    acChecks: [{ ac: 1, checked: CHECK, result: 'exit 0, printed nothing', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+    acChecks: [
+      {
+        ac: 1,
+        checked: CHECK,
+        result: 'exit 0, printed nothing',
+        reachedFrom: 'src/extension/index.ts activate → code under test',
+      },
+    ],
   });
 }
 
@@ -74,7 +85,12 @@ describe('complete refuses mechanical gaps up front', () => {
     ({ db } = await createMemDb());
     task = await insertTask(
       db,
-      { title: 'the task', summary: 'the task', verify: 'its check exits 0', acs: ['the check exits 0'] },
+      {
+        title: 'the task',
+        summary: 'the task',
+        verify: 'its check exits 0',
+        acs: ['the check exits 0'],
+      },
       { embedding: ZERO_EMBEDDING },
     );
   });

@@ -53,10 +53,18 @@ describe('complete killed during the embedder load', () => {
       db,
       JSON.stringify({
         page: 'complete',
+        files: [],
         task: shortId(task.id),
         evidence: 'x'.repeat(2_000),
         check: 'node -e "process.exit(0)"',
-        acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+        acChecks: [
+          {
+            ac: 1,
+            checked: 'node -e "process.exit(0)"',
+            result: 'exit 0, nothing printed',
+            reachedFrom: 'src/extension/index.ts activate → code under test',
+          },
+        ],
         userEffect: 'none: test-only',
       }),
       ArgvKind.requests,

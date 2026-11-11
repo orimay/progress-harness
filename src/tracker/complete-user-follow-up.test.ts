@@ -42,7 +42,13 @@ async function readTask(db: Surreal, task: TaskRecord): Promise<TaskRecord> {
 async function askAndAnswer(db: Surreal, task: TaskRecord, answer: string): Promise<void> {
   const sid = shortId(task.id);
   const before = (await readTask(db, task)).questions?.length ?? 0;
-  await step(db, { page: 'question', task: sid, ask: 'which one?', verify: 'they said', summary: 'which one' });
+  await step(db, {
+    page: 'question',
+    task: sid,
+    ask: 'which one?',
+    verify: 'they said',
+    summary: 'which one',
+  });
   const question = (await readTask(db, task)).questions?.[before];
   if (!question) throw new Error('question was not parked');
   await step(db, { page: 'answer', task: sid, question: question.id, answer });
@@ -60,10 +66,18 @@ async function userNote(db: Surreal, task: TaskRecord, note: string): Promise<vo
 function complete(db: Surreal, task: TaskRecord) {
   return step(db, {
     page: 'complete',
+    files: [],
     task: shortId(task.id),
     evidence: 'the check ran',
     check: CHECK,
-    acChecks: [{ ac: 1, checked: CHECK, result: 'exit 0, printed nothing', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+    acChecks: [
+      {
+        ac: 1,
+        checked: CHECK,
+        result: 'exit 0, printed nothing',
+        reachedFrom: 'src/extension/index.ts activate → code under test',
+      },
+    ],
   });
 }
 
@@ -78,7 +92,12 @@ describe('complete with a user follow-up', () => {
     ({ db } = await createMemDb());
     task = await insertTask(
       db,
-      { title: 'the task', summary: 'the task', verify: 'its check exits 0', acs: ['the check exits 0'] },
+      {
+        title: 'the task',
+        summary: 'the task',
+        verify: 'its check exits 0',
+        acs: ['the check exits 0'],
+      },
       { embedding: ZERO_EMBEDDING },
     );
   });

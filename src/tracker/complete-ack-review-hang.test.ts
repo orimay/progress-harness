@@ -53,19 +53,33 @@ describe('complete carrying acknowledgeReview and acChecks, heavy slot held else
     root = mkdtempSync(join(tmpdir(), 'guide-ack-hang-'));
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    writeFileSync(join(bin, RUNNER), '#!/bin/sh\necho "Test Files  1 passed (1)"\necho "Tests  1 passed (1)"\n');
+    writeFileSync(
+      join(bin, RUNNER),
+      '#!/bin/sh\necho "Test Files  1 passed (1)"\necho "Tests  1 passed (1)"\n',
+    );
     chmodSync(join(bin, RUNNER), 0o755);
     const slots = join(root, 'slots');
     mkdirSync(slots);
     // A grandchild, so init reaps it when it ends: an unreaped child of this blocked thread would
     // stay a zombie that `kill(pid, 0)` still reports alive.
-    holder = Number(execFileSync('sh', ['-c', `sleep ${HOLDER_S} >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' }).trim());
+    holder = Number(
+      execFileSync('sh', ['-c', `sleep ${HOLDER_S} >/dev/null 2>&1 & echo $!`], {
+        encoding: 'utf8',
+      }).trim(),
+    );
     writeFileSync(join(slots, 'slot-0.lock'), String(holder));
     env('GUIDE_PROJECT_ROOT', root);
     env('GUIDE_HEAVY_SLOT_DIR', slots);
     env('GUIDE_HEAVY_SLOT_HELD', undefined);
     // A worker shell running this test carries its own run's state; the step under test must not read it.
-    for (const k of ['GUIDE_CONTEXT_FILE', 'GUIDE_TASK_ID', 'GUIDE_STEP_LOG', 'GUIDE_LANE_RULES', 'GUIDE_DB_DIR']) env(k, undefined);
+    for (const k of [
+      'GUIDE_CONTEXT_FILE',
+      'GUIDE_TASK_ID',
+      'GUIDE_STEP_LOG',
+      'GUIDE_LANE_RULES',
+      'GUIDE_DB_DIR',
+    ])
+      env(k, undefined);
     env('GUIDE_HEAVY_SLOT_WAIT_MS', '500');
     env('PATH', `${bin}:${process.env.PATH}`);
     ({ db } = await createMemDb());
@@ -87,7 +101,12 @@ describe('complete carrying acknowledgeReview and acChecks, heavy slot held else
   it('answers within seconds and names who holds the slot', async () => {
     const task = await insertTask(
       db,
-      { title: 'spacing', summary: 'spacing', verify: 'it matches', acs: ['Spacing matches'] } as never,
+      {
+        title: 'spacing',
+        summary: 'spacing',
+        verify: 'it matches',
+        acs: ['Spacing matches'],
+      } as never,
       { embedding: ZERO_EMBEDDING },
     );
     const sid = shortId(task.id);
@@ -95,11 +114,19 @@ describe('complete carrying acknowledgeReview and acChecks, heavy slot held else
     const check = `cd ${root} && ${RUNNER} run a.test.ts </dev/null`;
     const payload = {
       page: 'complete',
+      files: [],
       task: sid,
       acknowledgeReview: true,
       evidence: 'Measured **all** screens.\n- one\n- two',
       check,
-      acChecks: [{ ac: 1, checked: check, result: '1 file, 1 test passed', reachedFrom: 'app/main → Events page' }],
+      acChecks: [
+        {
+          ac: 1,
+          checked: check,
+          result: '1 file, 1 test passed',
+          reachedFrom: 'app/main → Events page',
+        },
+      ],
     };
     const t0 = Date.now();
     await step(db, payload); // first send may stop on end rules; the re-send reaches the check

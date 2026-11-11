@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
 import { type Static, Type } from 'typebox';
 import { Value } from 'typebox/value';
@@ -12,7 +12,10 @@ import type {
   TaskState,
   TopicRecord,
 } from './db/schema.ts';
+import type { TopicAnswer, TopicCandidate } from './db/topics.ts';
+import { hiddenLogLine, usefulLog } from '../shared/log-noise.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
+import { changedSince, stampTree } from './changed-files.ts';
 import {
   isSlowCheck,
   passedRunForTask,
@@ -29,11 +32,8 @@ import {
   activeRecipes,
   useRecipes,
 } from './checkspace.ts';
-import { listRecipes, loadRecipes, resolveRecipe } from './recipes/store.ts';
-import { runIngestPage } from './recipes/ingest.ts';
-import { runLearnPage, runRecipePage } from './recipes/pages.ts';
-import { ensureParallelResearch, PARALLEL_HELP, type ParallelPageInput, runParallelPage } from './parallel-page.ts';
 import { CLI } from './cli-env.ts';
+import { contextCapBanner } from './context-cap.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
   CONTEXT_ORPHAN_COUNTER,
@@ -72,17 +72,6 @@ import {
   transferCriterion,
 } from './db/folder-move.ts';
 import { hasGuideDir, ringChangeBell } from './db/guide-dir.ts';
-import { readFindingSettings, SettingKey, writeSetting } from './db/settings.ts';
-import {
-  listSkills,
-  openTaggingTask,
-  type SkillInput,
-  storeSkillTags,
-  syncSkills,
-  TAGGING_TASK_TAG,
-} from './db/skills.ts';
-import { aliasesOf, describeTags, editTagAliases, listTagDescriptions, renameTag, tagAliases, taskUniqueNewTags, taskUniqueTagRefusal } from './db/tags.ts';
-import { allSkills, searchSkills, skillsBrief, skillsForTags, taggingTask, untaggedSkills } from './skills-page.ts';
 import {
   appendMessageToTask,
   claimMessageForTriage,
@@ -139,46 +128,26 @@ import {
   markNotesReported,
 } from './db/notes.ts';
 import { isUnresolved, msOf, newQuestionId } from './db/schema.ts';
-import type { TopicAnswer, TopicCandidate } from './db/topics.ts';
-import {
-  addTopicEntry,
-  findOverlappingEntries,
-  mergeTopicEntries,
-  splitLoss,
-  splitTopicEntry,
-  deleteTopicEntry,
-  findTopicAnswer,
-  groupTopicEntriesByTag,
-  findTopicEntryById,
-  listAllTopicEntries,
-  listTopicEntries,
-  listTopicEntriesForTags,
-  listMomentEntries,
-  GUIDANCE_LANES,
-  GUIDANCE_MOMENTS,
-  listTopicEntriesFromSource,
-  listTopicTags,
-  normalizeTopicTag,
-  normalizeTopicTags,
-  pickRuleTag,
-  questionTopicTags,
-  briefTopicTags,
-  entryFitsLane,
-  isScopeTag,
-  laneTag,
-  LANE_TAGS,
-  MOMENT_TAGS,
-  type GuidanceLane,
-  type GuidanceMoment,
-  rankTopicsFor,
-  ruleLineProblem,
-  ruleTextProblem,
-  topicTitle,
-  topicTitleWithTags,
-  TRIGGER_TAGS,
-} from './db/topics.ts';
-import { embeddingText } from './embed.ts';
 import { readSessionState, takeSessionState, writeSessionState } from './db/session-state.ts';
+import { readFindingSettings, SettingKey, writeSetting } from './db/settings.ts';
+import {
+  listSkills,
+  openTaggingTask,
+  type SkillInput,
+  storeSkillTags,
+  syncSkills,
+  TAGGING_TASK_TAG,
+} from './db/skills.ts';
+import {
+  aliasesOf,
+  describeTags,
+  editTagAliases,
+  listTagDescriptions,
+  renameTag,
+  tagAliases,
+  taskUniqueNewTags,
+  taskUniqueTagRefusal,
+} from './db/tags.ts';
 import {
   acKey,
   acknowledgeQuestion,
@@ -273,6 +242,43 @@ import {
   wouldCreateBlockCycle,
 } from './db/tasks.ts';
 import {
+  addTopicEntry,
+  findOverlappingEntries,
+  mergeTopicEntries,
+  splitLoss,
+  splitTopicEntry,
+  deleteTopicEntry,
+  findTopicAnswer,
+  groupTopicEntriesByTag,
+  findTopicEntryById,
+  listAllTopicEntries,
+  listTopicEntries,
+  listTopicEntriesForTags,
+  listMomentEntries,
+  GUIDANCE_LANES,
+  GUIDANCE_MOMENTS,
+  listTopicEntriesFromSource,
+  listTopicTags,
+  normalizeTopicTag,
+  normalizeTopicTags,
+  pickRuleTag,
+  questionTopicTags,
+  briefTopicTags,
+  entryFitsLane,
+  isScopeTag,
+  laneTag,
+  LANE_TAGS,
+  MOMENT_TAGS,
+  type GuidanceLane,
+  type GuidanceMoment,
+  rankTopicsFor,
+  ruleLineProblem,
+  ruleTextProblem,
+  topicTitle,
+  topicTitleWithTags,
+  TRIGGER_TAGS,
+} from './db/topics.ts';
+import {
   readWriteLog,
   recentWriteLogActors,
   recordWrite,
@@ -280,12 +286,8 @@ import {
   WRITE_LOG_LIMIT,
   type WriteLogEntry,
 } from './db/write-log.ts';
-import {
-  linkedMessages,
-  progressSince,
-  questionsBlock,
-  shortId,
-} from './display.ts';
+import { linkedMessages, progressSince, questionsBlock, shortId } from './display.ts';
+import { splitDoneWhen } from './done-when.ts';
 import {
   justCloseNote,
   nearIdenticalNote,
@@ -299,15 +301,38 @@ import {
   RETIRED_MARK,
   taskNotes,
 } from './dx-notes.ts';
+import { embeddingText } from './embed.ts';
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
-import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { clampOutput, isNoOpCheck } from './gate.ts';
-import { acProof, correctedCheck, READ_EXCEPTIONS, readsWrittenFile, unprovableAcs, workerWrittenFiles } from './skip-validation.ts';
+import { GUIDE_HOW, guideFor, listGuides, runGuidesPage, shownPath } from './guides.ts';
+import {
+  ensureParallelResearch,
+  PARALLEL_HELP,
+  type ParallelPageInput,
+  runParallelPage,
+} from './parallel-page.ts';
+import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
+import { runIngestPage } from './recipes/ingest.ts';
+import { runLearnPage, runRecipePage } from './recipes/pages.ts';
+import { loadRecipes } from './recipes/store.ts';
+import {
+  allSkills,
+  searchSkills,
+  skillsBrief,
+  skillsForTags,
+  taggingTask,
+  untaggedSkills,
+} from './skills-page.ts';
+import {
+  acProof,
+  correctedCheck,
+  READ_EXCEPTIONS,
+  readsWrittenFile,
+  unprovableAcs,
+  workerWrittenFiles,
+} from './skip-validation.ts';
 import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
-import { splitDoneWhen } from './done-when.ts';
-import { contextCapBanner } from './context-cap.ts';
-import { hiddenLogLine, usefulLog } from '../shared/log-noise.ts';
 
 /**
  * `guide step '<json>'` — the STATELESS agent protocol, guide-cli's ONLY agent interface
@@ -819,7 +844,14 @@ const $TriageRule = Type.Object({
   mergeWith: Type.Optional(Type.Array(Type.String())),
   distinct: Type.Optional(Type.Boolean()),
 });
-type TriageRule = { tags?: string[]; tag?: string; text?: string; rule?: string; mergeWith?: string[]; distinct?: boolean };
+type TriageRule = {
+  tags?: string[];
+  tag?: string;
+  text?: string;
+  rule?: string;
+  mergeWith?: string[];
+  distinct?: boolean;
+};
 
 const $PartDraft = Type.Object({
   summary: Type.Optional(Type.String()),
@@ -1465,6 +1497,7 @@ const PAGE_FIELDS = {
     'acknowledgeReview',
     'request',
     'guides',
+    'files',
     'allMessages',
   ],
   'answer': ['task', 'question', 'answer'],
@@ -1498,16 +1531,53 @@ const PAGE_FIELDS = {
   'moment': ['task', 'at'],
   'lane-rules': ['role'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
-  'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'retire', 'revert', 'reason', 'uses', 'reuse'],
+  'recipe': [
+    'task',
+    'op',
+    'recipe',
+    'expect',
+    'trial',
+    'pin',
+    'retire',
+    'revert',
+    'reason',
+    'uses',
+    'reuse',
+  ],
   'learn': ['task', 'op', 'recipe', 'trial', 'reason', 'uses'],
+  'guides': ['task'],
   'parallel': ['task', 'repair', 'impossible', 'recipe', 'reason', 'project'],
   'ingest': ['task', 'source', 'proposals', 'approve', 'dismiss', 'fromUser'],
   'research': ['task', 'question', 'context', 'skills', 'id', 'answer', 'failed', 'timedOut'],
   'park': ['task', 'text', 'kind'],
-  'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
+  'findings': [
+    'approve',
+    'dismiss',
+    'disapprove',
+    'hold',
+    'unhold',
+    'edit',
+    'text',
+    'note',
+    'reason',
+    'autoaccept',
+    'policy',
+    'fromUser',
+  ],
   'inbox': ['edit', 'text', 'takeover', 'release', 'delete', 'confirm', 'fromUser'],
   'ac': ['task', 'acChecks'],
-  'revise': ['task', 'body', 'title', 'summary', 'verify', 'tags', 'acs', 'acDrops', 'files', 'confirm'],
+  'revise': [
+    'task',
+    'body',
+    'title',
+    'summary',
+    'verify',
+    'tags',
+    'acs',
+    'acDrops',
+    'files',
+    'confirm',
+  ],
   'delete': ['task', 'confirm'],
   'delete-context': ['context', 'confirm'],
   'supersede-context': ['context', 'to', 'clear'],
@@ -1518,10 +1588,35 @@ const PAGE_FIELDS = {
   'retract-answer': ['task', 'question', 'to', 'evidence'],
   'link-context': ['task', 'context', 'clear'],
   'context': ['query', 'task', 'view', 'limit'],
-  'topic': ['tag', 'text', 'rule', 'topicId', 'clear', 'confirm', 'task', 'tags', 'tagDescriptions', 'topicIds', 'mergeWith', 'distinct', 'splitInto'],
+  'topic': [
+    'tag',
+    'text',
+    'rule',
+    'topicId',
+    'clear',
+    'confirm',
+    'task',
+    'tags',
+    'tagDescriptions',
+    'topicIds',
+    'mergeWith',
+    'distinct',
+    'splitInto',
+  ],
   'questions': ['question'],
   'expiring': ['limit'],
-  'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings', 'tagDescriptions', 'untagged', 'fileTagTask'],
+  'skills': [
+    'tags',
+    'search',
+    'all',
+    'only',
+    'catalog',
+    'tagged',
+    'meanings',
+    'tagDescriptions',
+    'untagged',
+    'fileTagTask',
+  ],
   'archive-done': ['confirm'],
   'interrupt': ['task'],
   'move': ['task', 'parent', 'confirm'],
@@ -1674,9 +1769,7 @@ function validatePageFields(
       ? undefined
       : pagesOwningField(selfNamed).find(owner => owner !== canonical);
   const lead =
-    selfOwner === undefined
-      ? ''
-      : `{"page":"${selfOwner}"} is call you want for "${selfNamed}" — `;
+    selfOwner === undefined ? '' : `{"page":"${selfOwner}"} is call you want for "${selfNamed}" — `;
   const leftovers = offenders.filter(f => synonymOnPage(f, accepted) === undefined);
   const renameFix =
     renames.length === 0
@@ -1742,7 +1835,9 @@ const STATE_HELP = `{"help":"state"} = settable states: ${SETTABLE_STATES.join('
  */
 function justCloseLines(notes: string | undefined): string[] {
   const note = justCloseNote(notes);
-  return note ? [`CLOSE ONLY — note [${note.id}] says the work is done; act on it first: ${note.text}`] : [];
+  return note
+    ? [`CLOSE ONLY — note [${note.id}] says the work is done; act on it first: ${note.text}`]
+    : [];
 }
 
 /** The `STEP {...}` line every response leads with — the next request's exact template. */
@@ -2019,7 +2114,9 @@ export function printObstaclePrompt(): void {
   console.log(
     '  FOLLOW-UP PROBLEMS ONLY go through capture, not {"page":"extend"} / {"page":"split"}: on a task you just',
   );
-  console.log('  finished, a new child blocks its completion. capture files at ROOT. (Per-item work of the ask itself');
+  console.log(
+    '  finished, a new child blocks its completion. capture files at ROOT. (Per-item work of the ask itself',
+  );
   console.log('  belongs in child tasks filed at start — this is not a ban on children.)');
   console.log('Nothing got in your way? Then there is nothing to file — return.');
 }
@@ -2033,7 +2130,10 @@ export function printObstaclePrompt(): void {
  * root: the task is being filed against another folder's code (`fjnij8v89hh6c57c0b8u`). Undefined
  * when every entry is under the root.
  */
-function filesOutsideRootRefusal(state: Record<string, unknown>, files: readonly string[] | undefined): number | undefined {
+function filesOutsideRootRefusal(
+  state: Record<string, unknown>,
+  files: readonly string[] | undefined,
+): number | undefined {
   const root = stepProjectRoot();
   const bad = filesNotUnderRoot(root, files ?? []);
   if (bad.length === 0) return undefined;
@@ -2064,7 +2164,9 @@ function summaryRefusal(
   if (heading === undefined) return undefined;
   const multiLine = /[\r\n]/.test(heading);
   if (!multiLine && heading.length <= SUMMARY_MAX) return undefined;
-  const problem = multiLine ? 'has a line break' : `is ${heading.length} chars (max ${SUMMARY_MAX})`;
+  const problem = multiLine
+    ? 'has a line break'
+    : `is ${heading.length} chars (max ${SUMMARY_MAX})`;
   return promptError(
     state,
     summary === undefined
@@ -2133,7 +2235,9 @@ async function resolveTask(
     const task = await findTaskByShortId(db, ref.replace(/^task:/, ''));
     return task
       ? { task }
-      : { error: `${taskNotFound(ref)} Send {"task":"<short-id>"} with correct id. ${OTHER_FOLDER_HINT}` };
+      : {
+          error: `${taskNotFound(ref)} Send {"task":"<short-id>"} with correct id. ${OTHER_FOLDER_HINT}`,
+        };
   }
   const active = await activeTask(db);
   return active
@@ -2295,7 +2399,8 @@ function vacuous(text: string): boolean {
 }
 
 /** A verdict entry that admits the criterion was not re-run or measured (msg flxnk7bcrb63stgncy27). */
-const UNMEASURED = /\b(?:not\s+(?:re-?run|measured|verified|checked|run)|unmeasured|unverified|could\s+not\s+(?:run|measure|verify))\b/i;
+const UNMEASURED =
+  /\b(?:not\s+(?:re-?run|measured|verified|checked|run)|unmeasured|unverified|could\s+not\s+(?:run|measure|verify))\b/i;
 
 /** A failure explained away as chance — the word a validator's verdict may use only with a logged
  *  reason (the complete page's flake gate). */
@@ -2317,7 +2422,9 @@ function acCheckProblem(entry: AcCheck): string | undefined {
 }
 
 /** The wiring fields of an entry, only the ones set — for persisting beside checked/result. */
-function wiringOf(e: Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'>): Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'> {
+function wiringOf(
+  e: Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'>,
+): Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'> {
   return {
     ...(e.reachedFrom?.trim() ? { reachedFrom: e.reachedFrom.trim() } : {}),
     ...(e.noEntryPoint?.trim() ? { noEntryPoint: e.noEntryPoint.trim() } : {}),
@@ -2325,7 +2432,9 @@ function wiringOf(e: Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'>): Pick<AcChec
 }
 
 /** The acceptance fields of an entry, only the ones set — for persisting beside checked/result. */
-function acceptanceOf(e: Pick<AcCheck, 'accepted' | 'acceptedBy' | 'acceptedWhyNot'>): Pick<AcCheck, 'accepted' | 'acceptedBy' | 'acceptedWhyNot'> {
+function acceptanceOf(
+  e: Pick<AcCheck, 'accepted' | 'acceptedBy' | 'acceptedWhyNot'>,
+): Pick<AcCheck, 'accepted' | 'acceptedBy' | 'acceptedWhyNot'> {
   return {
     ...(e.accepted?.trim() ? { accepted: e.accepted.trim() } : {}),
     ...(e.acceptedBy ? { acceptedBy: e.acceptedBy } : {}),
@@ -2338,41 +2447,64 @@ function acceptanceProblem(entry: AcCheck, userConfirmed: boolean): string | und
   const accepted = (entry.accepted ?? '').trim();
   const whyNot = (entry.acceptedWhyNot ?? '').trim();
   if (accepted.length < 20 || vacuous(accepted))
-    return accepted ? `"accepted": "${accepted}" says nothing about what was exercised and seen.` : 'no "accepted".';
+    return accepted
+      ? `"accepted": "${accepted}" says nothing about what was exercised and seen.`
+      : 'no "accepted".';
   if (!entry.acceptedBy) return 'no "acceptedBy".';
   if (entry.acceptedBy !== AcceptedBy.run && (whyNot.length < 15 || vacuous(whyNot)))
     return `"acceptedBy": "${entry.acceptedBy}" needs "acceptedWhyNot" — why no automated run against the product was possible.`;
   // 2026-11-10: a validator labelled a filtered test "run". A run drives the product, not a test file.
-  if (entry.acceptedBy === AcceptedBy.run && `${entry.checked ?? ''} ${accepted}`.match(PATH_TOKEN)?.some(p => TEST_PATH.test(p)))
+  if (
+    entry.acceptedBy === AcceptedBy.run &&
+    `${entry.checked ?? ''} ${accepted}`.match(PATH_TOKEN)?.some(p => TEST_PATH.test(p))
+  )
     return '"acceptedBy": "run" names a test file — that is "spec". A run uses the delivered thing itself, the way the user will; else say "spec" with "acceptedWhyNot".';
   if (entry.acceptedBy === AcceptedBy.user && !userConfirmed)
     return '"acceptedBy": "user" needs the user\'s answer to a question naming this criterion in "confirmAcs".';
   return undefined;
 }
 
-/** Validation guides: recipes named "validate:<use case>", one per kind of product a lane delivers. */
-const GUIDE_OP = 'validate:';
-
-/** Use case and first body line of each validation guide this project sees, nearest folder first. */
-async function guideTitles(db: Surreal): Promise<string[]> {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const r of await listRecipes(db, stepProjectRoot())) {
-    if (!r.op.startsWith(GUIDE_OP) || seen.has(r.op)) continue;
-    seen.add(r.op);
-    out.push(`${r.op.slice(GUIDE_OP.length)} — ${String(r.body).split('\n')[0]!.slice(0, 120)}`);
-  }
-  return out;
+/** Stamp the tree when a task is claimed, for its changed-files list. Never blocks a claim. */
+function stampClaim(task: string): void {
+  try {
+    stampTree(stepProjectRoot(), task);
+  } catch {}
 }
 
-/** Why a verdict's "guides" do not each name a validation guide this project holds, or undefined. */
-async function guideProblem(db: Surreal, guides: string[] | undefined): Promise<string | undefined> {
-  const named = (guides ?? []).map(g => g.trim()).filter(Boolean);
-  if (!named.length) return 'this verdict names no validation guide ("guides").';
-  const root = stepProjectRoot();
-  const missing: string[] = [];
-  for (const g of named) if (!(await resolveRecipe(db, GUIDE_OP + g, root))) missing.push(g);
-  return missing.length ? `no validation guide for ${missing.map(m => `"${m}"`).join(', ')}.` : undefined;
+/** Files no validation guide has to cover: tests and docs. */
+const GUIDE_EXEMPT = /(^|\/)(__tests__|tests?|docs?)\/|\.(test|spec)\.[^/]+$|\.mdx?$/i;
+
+/** Why a verdict's "guides" do not cover every file the task changed, or undefined. */
+async function guideGapLines(
+  db: Surreal,
+  task: TaskRecord,
+  named: string[] | undefined,
+): Promise<string[]> {
+  const gs = await listGuides(db, stepProjectRoot());
+  const names = new Set((named ?? []).map(n => n.trim()).filter(Boolean));
+  const covered: string[] = [];
+  const uncovered: string[] = [];
+  const need = new Set<string>();
+  for (const f of task.files ?? []) {
+    if (GUIDE_EXEMPT.test(f)) continue;
+    const g = guideFor(gs, f);
+    if (!g) uncovered.push(f);
+    else {
+      need.add(g.name);
+      covered.push(
+        `${f} → "${g.name}" (${g.paths.map(p => shownPath(gs, p) || '<whole project>').join(', ')})`,
+      );
+    }
+  }
+  const unknown = [...names].filter(n => !gs.some(g => g.name === n));
+  const missing = [...need].filter(n => !names.has(n));
+  if (!uncovered.length && !unknown.length && !missing.length) return [];
+  return [
+    ...(covered.length ? ['Changed, covered:', ...covered.map(c => `  ${c}`)] : []),
+    ...(uncovered.length ? ['Changed, NO guide covers:', ...uncovered.map(f => `  ${f}`)] : []),
+    ...(missing.length ? [`Not named in "guides": ${missing.map(m => `"${m}"`).join(', ')}`] : []),
+    ...(unknown.length ? [`No such guide: ${unknown.map(m => `"${m}"`).join(', ')}`] : []),
+  ];
 }
 
 /** A path-like token: something with a slash or a file extension. */
@@ -2392,9 +2524,11 @@ function wiringProblem(entry: AcCheck): string | undefined {
     '"reachedFrom":"<where the user meets the delivered thing, openable: path, URL, `command` or page → how it gets to the new work>" ' +
     '(code: entry point the product runs → call path; doc: where readers find it; finding/decision: where it is recorded and applied), ' +
     'or "noEntryPoint":"<why nothing reaches it: a removal, the tests themselves>".';
-  if (reached === '' && none === '') return `no "reachedFrom" — work nothing reaches (code only its tests call, a doc nobody links) is not done. Add ${ask}`;
+  if (reached === '' && none === '')
+    return `no "reachedFrom" — work nothing reaches (code only its tests call, a doc nobody links) is not done. Add ${ask}`;
   if (reached !== '') {
-    if (reached.length < 15 || vacuous(reached)) return `"reachedFrom": "${reached}" names no entry point. Add ${ask}`;
+    if (reached.length < 15 || vacuous(reached))
+      return `"reachedFrom": "${reached}" names no entry point. Add ${ask}`;
     const paths = reached.match(PATH_TOKEN) ?? [];
     // 2026-11-10: function names alone ("a -> b -> c") cannot be opened and followed.
     if (paths.length === 0 && !/`[^`]+`/.test(reached))
@@ -2403,7 +2537,8 @@ function wiringProblem(entry: AcCheck): string | undefined {
       return `"reachedFrom": "${reached}" names only tests — a test reaching the work is not the user reaching it. Wire it in, then name where the user meets it. ${ask}`;
     return undefined;
   }
-  if (none.length < 15 || vacuous(none)) return `"noEntryPoint": "${none}" gives no reason. Add ${ask}`;
+  if (none.length < 15 || vacuous(none))
+    return `"noEntryPoint": "${none}" gives no reason. Add ${ask}`;
   return undefined;
 }
 
@@ -2436,11 +2571,14 @@ const VALIDATED_STAMP = 'Validated (independent re-check): ';
 
 /** A subtask a validator may take a criterion from: done, and passed by its own validator. */
 function validatedChild(c: TaskRecord): boolean {
-  return (c.state === 'done' || c.state === 'archived') && (c.dx_notes ?? '').includes(VALIDATED_STAMP);
+  return (
+    (c.state === 'done' || c.state === 'archived') && (c.dx_notes ?? '').includes(VALIDATED_STAMP)
+  );
 }
 
 /** A criterion that only says every subtask is done ("done-when: every bug child is done."). */
-const ALL_SUBTASKS_DONE = /^(?:done-when:\s*)?(?:every|all)\b[\w\s-]{0,30}?\b(?:child|children|sub-?tasks?)\s+(?:(?:is|are|show|shows|shown|marked|as)\s+)*done\.?$/i;
+const ALL_SUBTASKS_DONE =
+  /^(?:done-when:\s*)?(?:every|all)\b[\w\s-]{0,30}?\b(?:child|children|sub-?tasks?)\s+(?:(?:is|are|show|shows|shown|marked|as)\s+)*done\.?$/i;
 
 /**
  * Criteria the tracker proves from subtask states, with what it read (msg vtf5tgfj: a validator
@@ -2449,7 +2587,8 @@ const ALL_SUBTASKS_DONE = /^(?:done-when:\s*)?(?:every|all)\b[\w\s-]{0,30}?\b(?:
  */
 function subtasksDoneAcs(criteria: string[], children: TaskRecord[]): Map<number, string> {
   const seen = new Map<number, string>();
-  if (children.length === 0 || children.some(c => c.state !== 'done' && c.state !== 'archived')) return seen;
+  if (children.length === 0 || children.some(c => c.state !== 'done' && c.state !== 'archived'))
+    return seen;
   const read = `tracker read subtask states: all ${children.length} done (${children.map(c => shortId(c.id)).join(', ')})`;
   criteria.forEach((c, i) => {
     if (ALL_SUBTASKS_DONE.test(c.trim())) seen.set(i + 1, read);
@@ -2461,7 +2600,9 @@ function subtasksDoneAcs(criteria: string[], children: TaskRecord[]): Map<number
 function childVerdict(c: TaskRecord): string {
   const notes = c.dx_notes ?? '';
   const at = Math.max(notes.lastIndexOf(VALIDATED_STAMP), notes.lastIndexOf('Verified: '));
-  return at === -1 ? `subtask ${shortId(c.id)} done, no completion stamp` : notes.slice(at).split('\n')[0];
+  return at === -1
+    ? `subtask ${shortId(c.id)} done, no completion stamp`
+    : notes.slice(at).split('\n')[0];
 }
 
 /** The other half of the branch page: what the finished subtasks were themselves verified against,
@@ -2620,7 +2761,12 @@ async function renderTriagePage(
   if (m.author === 'agent') await renderFindingProvenance(db, m);
   if (m.guidance) {
     console.log('');
-    for (const line of await guidanceLines(db, msgSid, m.guidance_scope, m.guidance_agent_places === true))
+    for (const line of await guidanceLines(
+      db,
+      msgSid,
+      m.guidance_scope,
+      m.guidance_agent_places === true,
+    ))
       console.log(line);
   }
   console.log('');
@@ -2636,30 +2782,24 @@ async function renderTriagePage(
     console.log(
       'Add "acs": ["<AC 1>", "<AC 2>", ...] — list all ACs at once. Then resolve each one-at-a-time.',
     );
-    console.log('"acs" call = ACs only, no "task" object: the reply then asks how to resolve each AC.');
+    console.log(
+      '"acs" call = ACs only, no "task" object: the reply then asks how to resolve each AC.',
+    );
     console.log(
       'If zero work from this message, send: {"page":"triage","message":"<id>","acs":[],"no_work":true,"reason":"<why>"}',
     );
     console.log('');
-    console.log(
-      'Request expects WORK DONE, not research. Each AC names outcome USER will see',
-    );
+    console.log('Request expects WORK DONE, not research. Each AC names outcome USER will see');
     console.log(
       '("Harness shows topic rules and lets me add one"), never step toward it ("compare X',
     );
-    console.log(
-      'with Y", "decide whether…", "fix or file"). Research ask needs is filed AS TASK',
-    );
-    console.log(
-      "(extract it), never written as message's criteria. Message with criteria but no",
-    );
+    console.log('with Y", "decide whether…", "fix or file"). Research ask needs is filed AS TASK');
+    console.log("(extract it), never written as message's criteria. Message with criteria but no");
     console.log(
       'linked task is not triaged — tracker sends it back here. Only no_work keeps it out.',
     );
     console.log('');
-    console.log(
-      'AC is demand — something task will be VERIFIED against ("app matches proto",',
-    );
+    console.log('AC is demand — something task will be VERIFIED against ("app matches proto",');
     console.log(
       '"messages land in table"). Dev-server note, finding, or other background info is NOT',
     );
@@ -2689,9 +2829,7 @@ async function renderTriagePage(
         `Step: triage — resolve each AC one-at-a-time via ac:N. Next: ${unresolvedIdx[0]}.`,
       );
       console.log('');
-      console.log(
-        '  Go do real work (edit files, write code), then come back and resolve AC:',
-      );
+      console.log('  Go do real work (edit files, write code), then come back and resolve AC:');
       console.log('');
       console.log('  To create new tracked task for this AC:');
       console.log(
@@ -2703,9 +2841,7 @@ async function renderTriagePage(
         '    {"page":"triage","message":"<id>","ac":<N>,"triage":"link","tasks":["<task-id>"]}',
       );
       console.log('');
-      console.log(
-        '  Unclear? Create task ANYWAY, then attach question(s) to it — task is what',
-      );
+      console.log('  Unclear? Create task ANYWAY, then attach question(s) to it — task is what');
       console.log('  question hangs on, so extract first and ask second:');
       console.log(
         '    {"page":"question","task":"<the id extract just printed>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}',
@@ -2722,9 +2858,7 @@ async function renderTriagePage(
         `    {"page":"triage","message":"<id>","triage":"done","resolved":[${unresolvedSample}],"confirm":true}`,
       );
       console.log('');
-      console.log(
-        '  Any measurement you write into task carries its status: OBSERVED (say HOW) ·',
-      );
+      console.log('  Any measurement you write into task carries its status: OBSERVED (say HOW) ·');
       console.log(
         '  HYPOTHESIS (executor re-derives it) · counts DATED and LOWER BOUND (re-run them).',
       );
@@ -2778,7 +2912,9 @@ async function triageRuleLines(db: Surreal, msgSid: string): Promise<string[]> {
  * reach it. Empty when nothing is filed under either.
  */
 async function triageGuidanceLines(db: Surreal): Promise<string[]> {
-  const carried = await listTopicEntriesForTags(db, briefTopicTags([], 'triage'), { lane: 'triage' });
+  const carried = await listTopicEntriesForTags(db, briefTopicTags([], 'triage'), {
+    lane: 'triage',
+  });
   if (carried.length === 0) return [];
   return [
     'STANDING CONTEXT — shared base of rules and hints user already gave, kept so workers do not stall or ask user same thing again.',
@@ -2830,10 +2966,14 @@ async function guidanceLines(
  */
 function guidanceDropped(message: string, filed: string): string[] {
   const words = (s: string) =>
-    (s.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(w => w.length >= 4).map(w => w.replace(/s$/, ''));
+    (s.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+      .filter(w => w.length >= 4)
+      .map(w => w.replace(/s$/, ''));
   const kept = new Set(words(filed));
   const flat = filed.replace(/\s+/g, ' ');
-  const spans = [...new Set([...message.matchAll(/`([^`\n]+)`/g)].map(m => m[1].replace(/\s+/g, ' ')))];
+  const spans = [
+    ...new Set([...message.matchAll(/`([^`\n]+)`/g)].map(m => m[1].replace(/\s+/g, ' '))),
+  ];
   const lines = message
     .split('\n')
     .map(l => l.trim())
@@ -2856,7 +2996,8 @@ async function refuseUnfiledGuidance(
   message: MessageRecord,
   echo: Record<string, unknown>,
 ): Promise<number | undefined> {
-  if (!message.guidance || (await listTopicEntriesFromSource(db, message.id)).length > 0) return undefined;
+  if (!message.guidance || (await listTopicEntriesFromSource(db, message.id)).length > 0)
+    return undefined;
   const msgSid = shortId(message.id);
   return promptError(
     echo,
@@ -2875,7 +3016,10 @@ async function refuseUnfiledGuidance(
  */
 function refuseOwedTask(message: MessageRecord, echo: Record<string, unknown>): number | undefined {
   const text = message.text;
-  const asksForTask = /\b(file|create|log|open|add|make)\s+(a|an|the|new|one)?\s*(new\s+)?(bug\s+)?task\b/i.test(text);
+  const asksForTask =
+    /\b(file|create|log|open|add|make)\s+(a|an|the|new|one)?\s*(new\s+)?(bug\s+)?task\b/i.test(
+      text,
+    );
   const pointsAtTaskRules = /\brules?\s+(of|from|in)\s+task:\w+/i.test(text);
   if (!asksForTask && !pointsAtTaskRules) return undefined;
   const msgSid = shortId(message.id);
@@ -2969,8 +3113,8 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     '    = commit files under it.',
     '  TITLE — first line, 100 characters at most: rule itself as declarative statement',
     '    ("Tests are black-box only"), never heading ("Testing", "About tests").',
-    '  BODY — lines under title: what to do and when it applies, with user\'s reason',
-    '    when they gave one. Imperative and checkable, in user\'s terms; add nothing they did',
+    "  BODY — lines under title: what to do and when it applies, with user's reason",
+    "    when they gave one. Imperative and checkable, in user's terms; add nothing they did",
     '    not say. One rule once: same instruction split over two entries is one entry.',
     '  "rule" — ONE line, required: what to do, imperative. Task briefs print title + this line',
     '    only, never body — so never background ("We strive for…"), always instruction.',
@@ -2994,7 +3138,7 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     '    with "/", never "moment" + "start".',
     `  Lane tags limit rule to one kind of worker: ${LANE_TAGS.map(t => `"${t}"`).join(', ')}.`,
     '    Alone, briefed to every worker of that lane ("lane/triage": "every AC names its proof");',
-    '    beside subject tag, only to that lane\'s workers on tasks carrying subject.',
+    "    beside subject tag, only to that lane's workers on tasks carrying subject.",
   ];
 }
 
@@ -3126,10 +3270,21 @@ async function fileTriageRule(
       help,
     );
   if (typeof state.rule === 'string')
-    return promptError(echo, '"rule" on triage is an object, not a line — nothing was filed.', 'Send one {"tags","text","rule"} per rule.', help);
-  const rules = state.rule === undefined ? [] : Array.isArray(state.rule) ? state.rule : [state.rule];
+    return promptError(
+      echo,
+      '"rule" on triage is an object, not a line — nothing was filed.',
+      'Send one {"tags","text","rule"} per rule.',
+      help,
+    );
+  const rules =
+    state.rule === undefined ? [] : Array.isArray(state.rule) ? state.rule : [state.rule];
   if (rules.length === 0)
-    return promptError(echo, '"rule" is empty list — nothing was filed.', 'Send one {"tags","text","rule"} per rule, or leave "rule" out.', help);
+    return promptError(
+      echo,
+      '"rule" is empty list — nothing was filed.',
+      'Send one {"tags","text","rule"} per rule, or leave "rule" out.',
+      help,
+    );
   const existing = (await listTopicTags(db)).map(t => t.tag);
   // Every rule is checked before any is filed: a refusal on the third must not leave the first two
   // in the index while the message stays open, to be filed again on the retry.
@@ -3139,9 +3294,17 @@ async function fileTriageRule(
   for (const [i, rule] of rules.entries()) {
     const which = rules.length > 1 ? `rule ${i + 1}: ` : '';
     // The scope the user picked on the Guidance tab rides on every entry split from the message.
-    const asked = [...(rule.tags ?? (rule.tag === undefined ? [] : [rule.tag])), ...(message.guidance_scope ?? [])];
+    const asked = [
+      ...(rule.tags ?? (rule.tag === undefined ? [] : [rule.tag])),
+      ...(message.guidance_scope ?? []),
+    ];
     if (asked.length === 0)
-      return promptError(echo, `${which}no tag given. Nothing was filed.`, 'Send "tags": ["<tag>", ...] — one or more.', help);
+      return promptError(
+        echo,
+        `${which}no tag given. Nothing was filed.`,
+        'Send "tags": ["<tag>", ...] — one or more.',
+        help,
+      );
     const tags: string[] = [];
     for (const tag of asked) {
       const picked = pickRuleTag(tag, known, aliases);
@@ -3160,14 +3323,30 @@ async function fileTriageRule(
     const text = rule.text ?? '';
     const problem = ruleTextProblem(text);
     if (problem)
-      return promptError(echo, `${which}${problem} Nothing was filed.`, 'Send "text" as "<Title line>\n<the full rule>".', help);
+      return promptError(
+        echo,
+        `${which}${problem} Nothing was filed.`,
+        'Send "text" as "<Title line>\n<the full rule>".',
+        help,
+      );
     const lineProblem = ruleLineProblem(rule.rule);
-    if (lineProblem) return promptError(echo, `${which}${lineProblem} Nothing was filed.`, 'Each rule is {"tags","text","rule"}.', help);
+    if (lineProblem)
+      return promptError(
+        echo,
+        `${which}${lineProblem} Nothing was filed.`,
+        'Each rule is {"tags","text","rule"}.',
+        help,
+      );
     const mergeIds = rule.mergeWith ?? [];
     const olds = await Promise.all(mergeIds.map(id => findTopicEntryById(db, id)));
     const missing = mergeIds.filter((_, i) => !olds[i]);
     if (missing.length > 0)
-      return promptError(echo, `${which}no topic entry ${missing.map(id => `"${id}"`).join(', ')} found. Nothing was filed.`, 'Read tag back for entry ids: {"page":"topic","tag":"<tag>"}.', help);
+      return promptError(
+        echo,
+        `${which}no topic entry ${missing.map(id => `"${id}"`).join(', ')} found. Nothing was filed.`,
+        'Read tag back for entry ids: {"page":"topic","tag":"<tag>"}.',
+        help,
+      );
     if (mergeIds.length === 0 && rule.distinct !== true) {
       const overlaps = await findOverlappingEntries(db, { tags, text, rule: rule.rule });
       if (overlaps.length > 0) {
@@ -3186,12 +3365,15 @@ async function fileTriageRule(
     checked.push({ tags, text, rule: rule.rule ?? '', olds: olds.filter(e => e !== undefined) });
   }
   if (message.guidance) {
-    const dropped = guidanceDropped(message.text, checked.map(c => `${c.text}\n${c.rule}`).join('\n'));
+    const dropped = guidanceDropped(
+      message.text,
+      checked.map(c => `${c.text}\n${c.rule}`).join('\n'),
+    );
     if (dropped.length > 0)
       return promptError(
         echo,
         `entries drop ${dropped.length} instruction(s) of guidance — nothing was filed:\n${dropped.map(d => `    - ${d}`).join('\n')}`,
-        'Keep every source, path, command, skip and never-rule from message: quote each `code` span verbatim and keep each line\'s words. Split into more entries rather than summarise.',
+        "Keep every source, path, command, skip and never-rule from message: quote each `code` span verbatim and keep each line's words. Split into more entries rather than summarise.",
         help,
       );
   }
@@ -3201,7 +3383,9 @@ async function fileTriageRule(
     const source = message.guidance ? message.id : undefined;
     if (olds.length > 0) {
       const merged = await mergeTopicEntries(db, olds, { tags, text, rule, source });
-      console.log(`✓ rule merged into [${shortId(merged.id)}] "${topicTitle(merged)}" under ${quotedTags(merged)} — every line and tag kept.`);
+      console.log(
+        `✓ rule merged into [${shortId(merged.id)}] "${topicTitle(merged)}" under ${quotedTags(merged)} — every line and tag kept.`,
+      );
       continue;
     }
     const { entry, created } = await addTopicEntry(db, { tags, text, rule, source });
@@ -3513,9 +3697,21 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
           '{"help":"triage"} = AC-first process.',
         );
       }
-      const unfiled = await refuseUnfiledGuidance(db, message, { page: 'triage', message: msgSid, acs: [], no_work: true, reason: why });
+      const unfiled = await refuseUnfiledGuidance(db, message, {
+        page: 'triage',
+        message: msgSid,
+        acs: [],
+        no_work: true,
+        reason: why,
+      });
       if (unfiled !== undefined) return unfiled;
-      const owed = refuseOwedTask(message, { page: 'triage', message: msgSid, acs: [], no_work: true, reason: why });
+      const owed = refuseOwedTask(message, {
+        page: 'triage',
+        message: msgSid,
+        acs: [],
+        no_work: true,
+        reason: why,
+      });
       if (owed !== undefined) return owed;
       await markMessageProcessed(db, message.id);
       await markMessageAddressed(db, message.id);
@@ -3650,7 +3846,11 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         '{"help":"triage"} = AC-first.',
       );
     }
-    const unfiled = await refuseUnfiledGuidance(db, message, { page: 'triage', message: msgSid, triage: 'done' });
+    const unfiled = await refuseUnfiledGuidance(db, message, {
+      page: 'triage',
+      message: msgSid,
+      triage: 'done',
+    });
     if (unfiled !== undefined) return unfiled;
     await markMessageProcessed(db, message.id);
     const linked = await getTasksLinkingMessage(db, message.id);
@@ -3811,7 +4011,15 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     ac: state.ac,
     triage: 'extract',
   };
-  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'tagDescriptions', 'constraints'] as const) {
+  for (const f of [
+    'ask',
+    'verify',
+    'summary',
+    'type',
+    'tags',
+    'tagDescriptions',
+    'constraints',
+  ] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
   }
 
@@ -4012,7 +4220,9 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       console.log(prompt);
       const tagLine = await renderTagFreq(db, state.showTagDescriptions);
       if (tagLine) console.log(tagLine);
-      console.log('Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail. REUSE existing. New when none fit: one or two lowercase words ("webview", "worker-registry"). Zero OK. "showTagDescriptions": true = list with meanings.');
+      console.log(
+        'Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail. REUSE existing. New when none fit: one or two lowercase words ("webview", "worker-registry"). Zero OK. "showTagDescriptions": true = list with meanings.',
+      );
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
         'Optional: "type" ("task"|"feedback"), "tags" (["tag-a", "tag-b"]), "constraints", "folder" (AC belongs to another project folder) — then "confirm": true.',
@@ -4051,15 +4261,18 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   const named = state.folder?.trim() ? resolve(here, state.folder) : undefined;
   const routeTo = named && named !== here && hasGuideDir(named) ? named : undefined;
   const untracked = named && named !== here && !routeTo ? named : undefined;
-  const tagsRefused = await newTaskTagRefused(db, carried, tags, '{"help":"extract"} = per-AC fields.');
+  const tagsRefused = await newTaskTagRefused(
+    db,
+    carried,
+    tags,
+    '{"help":"extract"} = per-AC fields.',
+  );
   if (tagsRefused !== undefined) return tagsRefused;
 
   if (state.confirm !== true) {
     console.log(stepLine(carried));
     console.log('');
-    console.log(
-      `Step: confirm — review draft task for AC ${state.ac}: "${acs[state.ac - 1]}":`,
-    );
+    console.log(`Step: confirm — review draft task for AC ${state.ac}: "${acs[state.ac - 1]}":`);
     console.log(`  title/ask:   ${state.ask}`);
     console.log(`  verify:      ${state.verify}`);
     console.log(`  summary:     ${state.summary}`);
@@ -4067,7 +4280,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     console.log(`  tags:        ${tags.length > 0 ? tags.join(', ') : '(none)'}`);
     console.log(`  constraints: ${state.constraints ?? '(none)'}`);
     console.log(`  links to:    msg:${msgSid}`);
-    if (routeTo) console.log(`  folder:      ${routeTo} — task and this criterion go to its tracker`);
+    if (routeTo)
+      console.log(`  folder:      ${routeTo} — task and this criterion go to its tracker`);
     if (untracked) console.log(`  folder:      ${untracked} — no tracker there, task stays here`);
     console.log('');
     console.log('');
@@ -4095,7 +4309,10 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       ? {
           dx_notes: [
             state.constraints && noteBlock({ text: `Constraints: ${state.constraints}` }),
-            untracked && noteBlock({ text: `Touches folder ${untracked}, which has no tracker — filed here.` }),
+            untracked &&
+              noteBlock({
+                text: `Touches folder ${untracked}, which has no tracker — filed here.`,
+              }),
           ]
             .filter(Boolean)
             .join('\n'),
@@ -4178,9 +4395,7 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
   console.log(stepLine({ page: 'chain', message: shortId(start.id), depth }));
   console.log('');
   console.log(`Chain from msg:${shortId(start.id)}, newest first (${depth} back). Context ONLY —`);
-  console.log(
-    'triage action still targets current message. Need further back? Raise "depth".',
-  );
+  console.log('triage action still targets current message. Need further back? Raise "depth".');
   // The walk is done FIRST so the state map covers exactly the rows this page prints: the chain
   // is at most `depth + 1` messages and their linked tasks, never the whole table.
   const walked: { message: MessageRecord; linked: TaskRecord[] }[] = [];
@@ -4215,7 +4430,9 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
     // A message closed with no task still has an outcome — a zero-work verdict, often a rule filed
     // to the topic index. Without this line it read as "processed, nothing happened".
     if (linked.length === 0 && current.verdict_reason) {
-      console.log(`  outcome: no task — ${current.verdict_reason} (verdict by ${current.verdict_by ?? 'unstated'})`);
+      console.log(
+        `  outcome: no task — ${current.verdict_reason} (verdict by ${current.verdict_by ?? 'unstated'})`,
+      );
     }
   }
   return 0;
@@ -4256,9 +4473,7 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
   if (state.confirm !== true) {
     console.log(stepLine({ page: 'retriage', messages: ids }));
     console.log('');
-    console.log(
-      `Step: retriage — ${targets.length} message(s) will re-enter unprocessed pool:`,
-    );
+    console.log(`Step: retriage — ${targets.length} message(s) will re-enter unprocessed pool:`);
     for (const m of targets) console.log(`  msg:${shortId(m.id)}  ${m.text}`);
     console.log('Add "confirm":true and re-send to proceed. Nothing is written yet.');
     console.log(resendLine({ page: 'retriage', messages: ids, confirm: true }));
@@ -4303,7 +4518,7 @@ async function runPark(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine({ page: 'park' }));
     console.log('');
     console.log(
-      'Step: park — file something you found that is NOT your task\'s work, so it becomes task ' +
+      "Step: park — file something you found that is NOT your task's work, so it becomes task " +
         'of its own instead of scope creep or lost note. Add "text" (what you found, where, and ' +
         `how to see it) and "kind" (${FINDING_KINDS.join(' | ')}), plus "task": "<your task id>".`,
     );
@@ -4362,7 +4577,7 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
   if (writes && state.fromUser !== true) {
     return promptError(
       { page: 'findings' },
-      'approving, dismissing, holding, editing and findings settings are USER\'s decisions.',
+      "approving, dismissing, holding, editing and findings settings are USER's decisions.",
       'Agent files finding with {"page":"park"} and leaves rest to user.',
       '{"help":"findings"} = user\'s side of parked findings.',
     );
@@ -4382,7 +4597,11 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
   const toHold = await resolve(hold);
   const toUnhold = await resolve(unhold);
   const missing =
-    toApprove.missing ?? toDismiss.missing ?? toDisapprove.missing ?? toHold.missing ?? toUnhold.missing;
+    toApprove.missing ??
+    toDismiss.missing ??
+    toDisapprove.missing ??
+    toHold.missing ??
+    toUnhold.missing;
   if (missing !== undefined) {
     return promptError(
       { page: 'findings' },
@@ -4454,7 +4673,9 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
     `Autoaccept: ${settings.autoaccept ? 'ON — parked findings go straight to triage' : 'OFF — each finding waits for approval'}.`,
   );
   console.log(
-    settings.policy === '' ? 'Capture policy: none set.' : `Capture policy:\n  ${settings.policy.split('\n').join('\n  ')}`,
+    settings.policy === ''
+      ? 'Capture policy: none set.'
+      : `Capture policy:\n  ${settings.policy.split('\n').join('\n  ')}`,
   );
   console.log('');
   if (parked.length === 0) console.log('No findings waiting for approval.');
@@ -4547,7 +4768,7 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
   if (writes && state.fromUser !== true) {
     return promptError(
       { page: 'inbox' },
-      'editing, taking over, releasing and deleting message are USER\'s moves.',
+      "editing, taking over, releasing and deleting message are USER's moves.",
       'Agent reads messages through triage, never rewrites them.',
       '{"help":"inbox"} = user\'s side of untriaged messages.',
     );
@@ -4590,7 +4811,8 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
           '{"help":"inbox"} = user\'s side of untriaged messages.',
         );
       }
-      if (state.takeover === undefined && state.release === undefined) await releaseMessage(db, m.id);
+      if (state.takeover === undefined && state.release === undefined)
+        await releaseMessage(db, m.id);
     }
     console.log(
       took
@@ -4728,7 +4950,10 @@ function taskCriteria(task: TaskRecord): string[] {
 function criteriaVerifiedBlock(t: TaskRecord): string | undefined {
   const notes = t.dx_notes ?? '';
   // A task still awaiting its validator carries only the worker's proofs; its block says so.
-  const at = Math.max(notes.lastIndexOf('Criteria verified ('), notes.lastIndexOf('Criteria proofs ('));
+  const at = Math.max(
+    notes.lastIndexOf('Criteria verified ('),
+    notes.lastIndexOf('Criteria proofs ('),
+  );
   return at === -1 ? undefined : notes.slice(at).trimEnd();
 }
 
@@ -4833,7 +5058,11 @@ function validatorRecordLines(t: TaskRecord): string[] {
     'Validator records so far (yours or an earlier validator run) — kept, count in your completion; still put each command in "check". Void one: {"page":"ac","task":"' +
       shortId(t.id) +
       '","acChecks":[{"ac":N,"unverify":true}]}',
-    renderAcVerificationBoard(taskCriteria(t), new Map(t.validated_acs.map(c => [c.ac, c])), new Map()),
+    renderAcVerificationBoard(
+      taskCriteria(t),
+      new Map(t.validated_acs.map(c => [c.ac, c])),
+      new Map(),
+    ),
   ];
 }
 
@@ -4842,12 +5071,18 @@ function validatorRecordLines(t: TaskRecord): string[] {
  * first send. */
 function judgementOnlyLines(t: TaskRecord, trackerSeen: Map<number, string>): string[] {
   const confirmed = new Set(
-    (t.questions ?? []).filter(q => q.answer && !q.answer_retracted_to).flatMap(q => q.confirm_acs ?? []),
+    (t.questions ?? [])
+      .filter(q => q.answer && !q.answer_retracted_to)
+      .flatMap(q => q.confirm_acs ?? []),
   );
-  const judged = (t.ac_checks ?? []).filter(c => c.judgement && !c.subtask && !confirmed.has(c.ac)).map(c => c.ac);
+  const judged = (t.ac_checks ?? [])
+    .filter(c => c.judgement && !c.subtask && !confirmed.has(c.ac))
+    .map(c => c.ac);
   const seen = judged.filter(n => trackerSeen.has(n));
   const ns = judged.filter(n => !trackerSeen.has(n));
-  const seenLines = seen.map(n => `AC ${n}: ${trackerSeen.get(n)} — proven, no question, no command needed.`);
+  const seenLines = seen.map(
+    n => `AC ${n}: ${trackerSeen.get(n)} — proven, no question, no command needed.`,
+  );
   if (ns.length === 0) return seenLines;
   return [
     ...seenLines,
@@ -4871,10 +5106,12 @@ function unprovableAcRefusal(echo: Record<string, unknown>, acs: string[]): numb
 
 /** The user's answers to a validator's confirm questions: the validator reads them before ruling. */
 function userConfirmLines(t: TaskRecord): string[] {
-  const asked = (t.questions ?? []).filter(q => q.confirm_acs?.length && q.answer && !q.answer_retracted_to);
+  const asked = (t.questions ?? []).filter(
+    q => q.confirm_acs?.length && q.answer && !q.answer_retracted_to,
+  );
   if (asked.length === 0) return [];
   return [
-    'User answered your confirm question — confirms? complete, that criterion\'s entry may rest on judgement; says wrong? reject:',
+    "User answered your confirm question — confirms? complete, that criterion's entry may rest on judgement; says wrong? reject:",
     ...asked.map(q => `  AC ${q.confirm_acs!.join(', ')} (question ${q.id}): ${q.answer}`),
   ];
 }
@@ -5798,14 +6035,26 @@ async function assignedTriageMessage(db: Surreal): Promise<MessageRecord | undef
 /** `capture` — Claude-initiated task (discovery-grade ask with no triggering message). */
 async function runCapture(db: Surreal, state: StepState): Promise<number> {
   const carried: Record<string, unknown> = { page: 'capture' };
-  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'tagDescriptions', 'constraints', 'followUpOf'] as const) {
+  for (const f of [
+    'ask',
+    'verify',
+    'summary',
+    'type',
+    'tags',
+    'tagDescriptions',
+    'constraints',
+    'followUpOf',
+  ] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
   }
   // USER REPORT (msg emlwiugftlk3l8t8jqr6): a triage worker filed its parked finding with
   // `capture`, so it landed at root, unlinked and unmarked, instead of first inside its parent.
   // USER REPORT (msg qovhd7gs4nfda746bm6m): a triage worker that never opened the triage page held
   // no lane stamp, so it captured its finding to root. Its assigned message counts as held too.
-  const held = harnessRole() === 'triage' ? ((await heldTriageMessage(db)) ?? (await assignedTriageMessage(db))) : undefined;
+  const held =
+    harnessRole() === 'triage'
+      ? ((await heldTriageMessage(db)) ?? (await assignedTriageMessage(db)))
+      : undefined;
   if (held) {
     const under = held.task_context
       ? ` It files finding as child of task ${shortId(held.task_context)}, served first.`
@@ -5831,7 +6080,9 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   }
   // USER REPORT (msg qovhd7gs4nfda746bm6m): a finding is always made during some task, so a
   // harness worker's capture without "followUpOf" files as a finding of the task it runs on.
-  const runTask = origin ? undefined : (process.env.GUIDE_TASK_ID ?? '').trim().replace(/^task:/, '');
+  const runTask = origin
+    ? undefined
+    : (process.env.GUIDE_TASK_ID ?? '').trim().replace(/^task:/, '');
   const runTaskRecord = runTask ? await findTaskByShortId(db, runTask) : undefined;
   const findingOf = runTaskRecord ? await findingHome(db, runTaskRecord.id) : undefined;
   // Unreachable through the CLI: `type` is a Type.Enum(feedback|task) in StepSchema, so
@@ -5857,7 +6108,9 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       console.log(performed(state, ['ask', 'verify', 'summary', 'type', 'tags', 'constraints']));
       const tagLine = await renderTagFreq(db, state.showTagDescriptions);
       if (tagLine) console.log(tagLine);
-      console.log('Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail. REUSE existing. New when none fit: one or two lowercase words ("webview", "worker-registry"). Zero OK. "showTagDescriptions": true = list with meanings.');
+      console.log(
+        'Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail. REUSE existing. New when none fit: one or two lowercase words ("webview", "worker-registry"). Zero OK. "showTagDescriptions": true = list with meanings.',
+      );
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
         'Required: "ask","verify","summary". Optional: "type","tags","constraints". Then "confirm":true.',
@@ -6068,7 +6321,12 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   if (capFilesRefused !== undefined) return capFilesRefused;
 
   const capTags = normalizeList(state.tags);
-  const capTagsRefused = await newTaskTagRefused(db, carried, capTags, '{"help":"capture"} = free-form task creation.');
+  const capTagsRefused = await newTaskTagRefused(
+    db,
+    carried,
+    capTags,
+    '{"help":"capture"} = free-form task creation.',
+  );
   if (capTagsRefused !== undefined) return capTagsRefused;
   const capBeforeTags = new Set((await tagFrequencies(db)).keys());
   const created = await insertTask(db, {
@@ -6078,7 +6336,9 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     state: TYPE_TO_STATE[state.type ?? 'task'],
     tags: capTags,
     files: normalizeFiles(stepProjectRoot(), state.files ?? []),
-    ...(state.constraints ? { dx_notes: noteBlock({ text: `Constraints: ${state.constraints}` }) } : {}),
+    ...(state.constraints
+      ? { dx_notes: noteBlock({ text: `Constraints: ${state.constraints}` }) }
+      : {}),
     // A follow-up spawned by a live task is its subtask. One filed after the origin finished stays
     // a root: as a child it would reopen work the user already accepted (`insertTask` reopens a
     // done parent).
@@ -6202,11 +6462,15 @@ async function linkedContextLines(db: Surreal, task: TaskRecord, sid: string): P
   let clipped = false;
   for (const e of entries) {
     const text = e.text.trim();
-    const shown = text.length > LINKED_CONTEXT_ROW_CAP ? `${text.slice(0, LINKED_CONTEXT_ROW_CAP)}…` : text;
+    const shown =
+      text.length > LINKED_CONTEXT_ROW_CAP ? `${text.slice(0, LINKED_CONTEXT_ROW_CAP)}…` : text;
     if (shown !== text) clipped = true;
     lines.push(`  [${shortId(e.id)}] ${shown.replace(/\n/g, '\n    ')}`);
   }
-  if (clipped) lines.push(`  Row(s) cut at ${LINKED_CONTEXT_ROW_CAP} chars — full text: {"page":"context","task":"${sid}"}`);
+  if (clipped)
+    lines.push(
+      `  Row(s) cut at ${LINKED_CONTEXT_ROW_CAP} chars — full text: {"page":"context","task":"${sid}"}`,
+    );
   return lines;
 }
 
@@ -6550,9 +6814,7 @@ function validateLaneStop(page: string): null | number {
   if (harnessRole() !== 'validate') return null;
   console.log(stepLine({ page }));
   console.log('');
-  console.log(
-    '⚠ You are VALIDATE lane. There is no next task for you — this is not your pool.',
-  );
+  console.log('⚠ You are VALIDATE lane. There is no next task for you — this is not your pool.');
   console.log(
     "  You were spawned to check ONE task and return one verdict. Taking anything else on means task you were spawned for stays unchecked while you do another lane's work.",
   );
@@ -6955,14 +7217,22 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // this page has four exits (the quality gate, the review checklist, the validator's read-only
   // exit, and the started brief at the bottom) and a worker that leaves by any of them has to have
   // read them. One place, all four. See `topicContextLines`.
-  const topicContext = await topicContextLines(db, task, task.state === 'validating' ? 'validate' : 'task');
+  const topicContext = await topicContextLines(
+    db,
+    task,
+    task.state === 'validating' ? 'validate' : 'task',
+  );
   for (const line of topicContext) console.log(line);
   if (task.state !== 'validating')
-    for (const line of await momentLines(db, task, 'start', { subjectOnly: laneRulesInPrompt('task') })) console.log(line);
+    for (const line of await momentLines(db, task, 'start', {
+      subjectOnly: laneRulesInPrompt('task'),
+    }))
+      console.log(line);
 
   // Whether the code this task names moved since its premise was last confirmed — see
   // tracker/premise.ts. Not for the validator: it checks the artifact, not the ask.
-  if (!readOnly) for (const line of premiseLines(sid, premiseMoved(stepProjectRoot(), task))) console.log(line);
+  if (!readOnly)
+    for (const line of premiseLines(sid, premiseMoved(stepProjectRoot(), task))) console.log(line);
 
   // Children + linked messages
   const children = await getChildren(db, task.id);
@@ -6991,7 +7261,11 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // ASKED ONCE PER TASK: a task already judged polished (`reviewed_at`) is not gated again — its
   // re-run starts on the first call and reads the prior notes on the started page. Measured
   // 2026-10-18: 44 of 81 runs paid a second `start` for a verdict already given, ~3% of spend.
-  if ((task.dx_notes || children.length > 0) && state.qualityReview === undefined && task.reviewed_at === undefined) {
+  if (
+    (task.dx_notes || children.length > 0) &&
+    state.qualityReview === undefined &&
+    task.reviewed_at === undefined
+  ) {
     console.log('');
     // This page does NOT start the task, so a fresh worker's cold {"role":"task"} lands here and
     // nowhere else — and it is asked to judge readiness. It carries the same contract the started
@@ -7065,13 +7339,21 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   }
   // No otherInProgress branch here: the guard above already refused that case outright.
   await setTaskState(db, task.id, 'in_progress');
-  if (state.qualityReview === 'polished') await updateTaskFields(db, task.id, { reviewed_at: Date.now() });
+  stampClaim(task.id.toString());
+  if (state.qualityReview === 'polished')
+    await updateTaskFields(db, task.id, { reviewed_at: Date.now() });
   // The notice is for the user's session watching its subagents; a lane worker is watched by the
   // extension, which reads the row, so in a lane it is only context carried on every later turn.
-  if (!harnessRole()) emitTaskNotification(sid, 'started', `Agent started on task "${orderText(task)}"`);
+  if (!harnessRole())
+    emitTaskNotification(sid, 'started', `Agent started on task "${orderText(task)}"`);
   const ownChildren = await getChildren(db, task.id);
   console.log(
-    subagentDispatchBlock(sid, task, await ancestryInheritedLines(db, context), ownChildren.length > 0),
+    subagentDispatchBlock(
+      sid,
+      task,
+      await ancestryInheritedLines(db, context),
+      ownChildren.length > 0,
+    ),
   );
   for (const line of returnedParentLines(sid, ownChildren)) console.log(line);
   // The files that came WITH the ask, named in the brief itself: a subagent gets only this page's
@@ -7232,10 +7514,14 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
       );
       return 0;
     }
-    const summaryRefused = summaryRefusal({ page: 'split', task: sid, researchGate: 'yes' }, state.summary, {
-      field: 'ask',
-      text: state.ask,
-    });
+    const summaryRefused = summaryRefusal(
+      { page: 'split', task: sid, researchGate: 'yes' },
+      state.summary,
+      {
+        field: 'ask',
+        text: state.ask,
+      },
+    );
     if (summaryRefused !== undefined) return summaryRefused;
     // Create research subtask
     const research = await insertTask(db, {
@@ -7459,7 +7745,12 @@ const HELD_COMPLETE_SCOPE = 'held-complete';
 
 async function holdComplete(db: Surreal, sid: string, state: StepState): Promise<void> {
   const { page: _page, task: _task, ...payload } = state;
-  await writeSessionState(db, HELD_COMPLETE_SCOPE, sid, JSON.stringify({ at: Date.now(), payload }));
+  await writeSessionState(
+    db,
+    HELD_COMPLETE_SCOPE,
+    sid,
+    JSON.stringify({ at: Date.now(), payload }),
+  );
 }
 
 /** Read and CONSUME the held payload for `task` — `{}` when none was held in this run. */
@@ -7604,7 +7895,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     // so its round is over — release the claim the way extend/split do, or the parent sits
     // in-progress with nobody in it and its children stay unserved behind it. Reached when a
     // subtask was added by someone else while this worker held the parent.
-    const released = harnessRole() && task.state === 'in_progress' ? await handBackToPool(db, task) : '';
+    const released =
+      harnessRole() && task.state === 'in_progress' ? await handBackToPool(db, task) : '';
     return promptError(
       { page: 'complete', task: sid },
       `${sid} has ${unfinishedChildren.length} unfinished subtask(s): ` +
@@ -7660,14 +7952,16 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const coveredBy = new Map<number, string>();
   // The validator's own mid-run records (`validated_acs`) seed its verdict instead, and still pass
   // its proof gate below.
-  if (task.state === 'validating') for (const c of task.validated_acs ?? []) verified.set(c.ac, { ...c });
+  if (task.state === 'validating')
+    for (const c of task.validated_acs ?? []) verified.set(c.ac, { ...c });
   // Stored proofs for criteria since rewritten away are stale, not the caller's error.
   for (const c of (task.ac_checks ?? []).filter(c => c.ac >= 1 && c.ac <= criteria.length)) {
     if (!c.subtask) {
       if (task.state !== 'validating') verified.set(c.ac, { ...c });
     } else {
       const child = childBySid.get(c.subtask);
-      if (child && (task.state !== 'validating' || validatedChild(child))) coveredBy.set(c.ac, c.subtask);
+      if (child && (task.state !== 'validating' || validatedChild(child)))
+        coveredBy.set(c.ac, c.subtask);
     }
   }
   for (const c of state.acChecks ?? []) verified.set(c.ac, c);
@@ -7678,7 +7972,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const trackerSeen = subtasksDoneAcs(criteria, children);
   if (task.state === 'validating')
     for (const [n, read] of trackerSeen)
-      if (!verified.has(n) && !coveredBy.has(n)) verified.set(n, { ac: n, checked: 'tracker: subtask states of this task', result: read, noEntryPoint: 'read from the tracker: each subtask proved its own wiring' });
+      if (!verified.has(n) && !coveredBy.has(n))
+        verified.set(n, {
+          ac: n,
+          checked: 'tracker: subtask states of this task',
+          result: read,
+          noEntryPoint: 'read from the tracker: each subtask proved its own wiring',
+        });
   const acEcho = {
     page: 'complete',
     task: sid,
@@ -7720,8 +8020,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       // The re-send runs the held check and prints nothing until it ends: a long one (`npm test`)
       // holds the Bash call past the 5-min cache, so it is waited on in slices.
       const runs = state.check ? ` It runs \`${state.check}\` first, silent.` : '';
-      console.log(`Done → re-send bare {"page":"complete","task":"${sid}"} — tracker holds payload above.${runs} Changed it? send it whole.`);
-      if (state.check) console.log(longCheckWait(`guide step '{"page":"complete","task":"${sid}"}'`));
+      console.log(
+        `Done → re-send bare {"page":"complete","task":"${sid}"} — tracker holds payload above.${runs} Changed it? send it whole.`,
+      );
+      if (state.check)
+        console.log(longCheckWait(`guide step '{"page":"complete","task":"${sid}"}'`));
       return 1;
     }
   }
@@ -7955,7 +8258,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         '— one entry per criterion, each with its own check and its own result; keep entries you already sent and re-send. ' +
         (isBranch
           ? task.state === 'validating'
-            ? `Its subtask passed its own validator? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${children.filter(validatedChild).map(c => shortId(c.id)).join(', ') || '(none validated)'}>"}]. `
+            ? `Its subtask passed its own validator? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${
+                children
+                  .filter(validatedChild)
+                  .map(c => shortId(c.id))
+                  .join(', ') || '(none validated)'
+              }>"}]. `
             : `Already verified by finished subtask? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${childSids.join(', ')}>"}]. `
           : '') +
         'Not fulfilled? do NOT force completion through — fulfil it first: ' +
@@ -7966,6 +8274,35 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         '(complete past it with "subtreeOwned": false). Then come back to complete.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
+  }
+  // ─── The builder says which files it changed ───────────────────────────────────────────────
+  // USER, 2026-11-11: the validation gate checks every changed file against a guide. The tracker
+  // shows what changed since claim; the builder keeps its own, drops other lanes' edits, and says
+  // "files":[] outright when it changed nothing.
+  if (task.state !== 'validating') {
+    if (state.files === undefined) {
+      const seen = changedSince(stepProjectRoot(), task.id.toString());
+      const shown =
+        seen === null
+          ? 'No snapshot from claim: list files from your work.'
+          : seen.length
+            ? `Tree changed since claim:\n${seen
+                .slice(0, 60)
+                .map(f => `  ${f}`)
+                .join('\n')}${seen.length > 60 ? `\n  …${seen.length - 60} more` : ''}`
+            : 'Tree unchanged since claim.';
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: say which files this task changed ("files").\n${shown}`,
+        'Re-send with "files":["<path>",…] — keep yours, drop files other lanes changed. Changed nothing = "files":[] (explicit).',
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
+    }
+    const files = normalizeFiles(stepProjectRoot(), [...(task.files ?? []), ...state.files]);
+    if (files.length > (task.files ?? []).length) {
+      await updateTaskFields(db, task.id, { files });
+      task.files = files;
+    }
   }
   // ─── A validator's "flake" needs a recorded reason ─────────────────────────────────────────
   // Measured 2026-10-03 (msg 6iav0l36): a validator saw a test fail, could not reproduce it, and
@@ -7996,7 +8333,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // every log line, file fact and bundle timestamp was asked of a user who never saw the task.
   const confirmedBy = new Map<number, TaskQuestion>();
   for (const q of task.questions ?? [])
-    if (q.answer && !q.answer_retracted_to) for (const n of q.confirm_acs ?? []) confirmedBy.set(n, q);
+    if (q.answer && !q.answer_retracted_to)
+      for (const n of q.confirm_acs ?? []) confirmedBy.set(n, q);
   // ─── A validator accepts like a manual tester ──────────────────────────────────────────────
   // Task 5s0ww9zmqlx28trendby: verdicts passed code that never did what the user asked. Each
   // criterion the validator answers itself says what it exercised from the user's seat and what it
@@ -8017,26 +8355,20 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
           '{"help":"complete-acs"} = per-criterion proof, wiring and acceptance.',
         );
     }
-    // USER, 2026-11-10: eleven harness verdicts read code where the user would have used the work.
-    // Every verdict follows VALIDATION GUIDES: recipes "validate:<use case>", one per kind of product
-    // (a panel, a CLI page, a schema change…). The validator picks the ones matching this work,
-    // extends them, or files a new one when none matches; no reliable way found = ask the user.
-    const guided = await guideProblem(db, state.guides);
-    if (guided) {
-      const titles = await guideTitles(db);
+    // USER, 2026-11-10/11: verdicts read code where the user would have used the work. Every file
+    // the task changed (tests, docs aside) belongs to a VALIDATION GUIDE — one per product, bound to
+    // paths — and the verdict names every guide it followed. No guide for a file = research, settle
+    // the guide set, or ask the user. See guides.ts.
+    const gaps = await guideGapLines(db, task, state.guides);
+    if (gaps.length)
       return promptError(
         { ...acEcho, check: state.check },
-        `${sid}: ${guided}` + (titles.length ? `\nGuides held:\n${titles.map(t => `  ${t}`).join('\n')}` : '\nNo guides held yet.'),
-        'Read each guide matching this work: {"page":"recipe","op":"validate:<use case>"}. Follow them; check the lane followed them as best it could; name them: "guides":["<use case>", …]. ' +
-          'None matches, or one misses what this work needed: research how this kind of product is reliably exercised the way its user uses it. ' +
-          'Then, before changing any guide, read EVERY guide held (not only the matching titles) and settle the whole set: extend, merge, split, file new, retire ({"page":"recipe","op":"validate:<use case>","retire":true,"expect":<version>,"reason":"<where its content went>"}) — any combination, until each kind of product has exactly one guide, named by a broad use case, and nothing known is lost (move content before retiring what held it). ' +
-          'Revise: {"page":"recipe","op":"validate:<use case>","recipe":"<guide>","expect":<version>,"reason":"..","trial":[..]}; new: ' +
-          '{"page":"learn","op":"validate:<use case>","recipe":"<guide>","reason":"<what you found>","trial":["<argv proving the way works>"]}. ' +
-          'A guide is the approach a stranger needs to exercise this kind of product from the user seat: how to start it against throwaway state, how to drive it, where to look for the outcome, what a pass and a fail look like, traps found, and what to fall back to where the user seat is out of reach (follow each user story through the code paths it takes; check each edge case has a test mocking only outer boundaries). ' +
-          'No reliable way at all: ask the user how this kind of work can be validated (a question on this task) and stop until they answer; file their answer as the guide.',
-        '{"help":"recipe"} = reading and revising recipes.',
+        `${sid}: verdict does not follow guide of every changed file.\n${gaps.join('\n')}`,
+        'Read guides: {"page":"guides"}. Follow each covering guide; check lane followed it best it could; name all: "guides":["<product>",…]. ' +
+          'File with no guide = its product has none: research how user uses that product, then settle guide set:\n' +
+          GUIDE_HOW,
+        '{"page":"guides"} = every guide + how to keep set.',
       );
-    }
     const request = (state.request ?? '').trim();
     if (request.length < 40 || vacuous(request))
       return promptError(
@@ -8053,56 +8385,73 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
   if (task.state === 'validating') {
     const unproven = [...verified.values()].filter(
-      v => !confirmedBy.has(v.ac) && !trackerSeen.has(v.ac) && !v.judged?.trim() && acProof(v.checked, state.check ?? '', true) !== undefined,
+      v =>
+        !confirmedBy.has(v.ac) &&
+        !trackerSeen.has(v.ac) &&
+        !v.judged?.trim() &&
+        acProof(v.checked, state.check ?? '', true) !== undefined,
     );
     if (unproven.length > 0) {
       const ns = unproven.map(v => v.ac).sort((a, b) => a - b);
       // Task upxvxm12, 2026-10-18: 13 of 15 opencode validator runs were refused here first and
       // retried blind. Name the rule and hand over the check that satisfies it.
-      const absent = unproven.filter(v => acProof(v.checked, state.check ?? '', true) === 'is not a command that ran in this check');
-      const fixed = correctedCheck(absent.map(v => v.checked!), state.check ?? '');
+      const absent = unproven.filter(
+        v =>
+          acProof(v.checked, state.check ?? '', true) === 'is not a command that ran in this check',
+      );
+      const fixed = correctedCheck(
+        absent.map(v => v.checked!),
+        state.check ?? '',
+      );
       // Task otb4kccimqgmc0cro5ua, 2026-10-24: 16 refusals on 13 tasks only waited for the validator
       // to re-send `fixed`. Every entry a command it covers? Run it here; exit 0 takes the verdict.
       let failedRun: ReturnType<typeof runCheckSomewhere> | undefined;
-      if (absent.length === unproven.length && !isNoOpCheck(fixed) && unproven.every(v => acProof(v.checked, fixed, true) === undefined)) {
+      if (
+        absent.length === unproven.length &&
+        !isNoOpCheck(fixed) &&
+        unproven.every(v => acProof(v.checked, fixed, true) === undefined)
+      ) {
         const run = runCheckSomewhere(fixed, stepProjectRoot(), undefined, inlineSlotWaitMs());
         if (run.ok) {
           state.check = fixed;
           assembledRun = run;
         } else failedRun = run;
       }
-      if (!assembledRun) return promptError(
-        { ...acEcho, check: state.check },
-        `${sid}: verdict rests on judgement for ${ns.map(n => `AC ${n} (${acProof(verified.get(n)!.checked, state.check ?? '', true)})`).join(', ')}. ` +
-          'Validator verdict needs each criterion proven by command that runs in its "check".' +
-          (failedRun
-            ? `\nTracker ran check chaining them — ${fixed} — it exited ${failedRun.exitCode ?? 'without code'}${failedRun.timedOut ? ' (timed out)' : ''}` +
-              `${failedRun.output ? `:\n${clampOutput(failedRun.output, 8)}` : '.'}`
-            : ''),
-        (absent.length > 0
-          ? `Rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with \`&&\`. Real commands? re-send with "check":${JSON.stringify(fixed)}
+      if (!assembledRun)
+        return promptError(
+          { ...acEcho, check: state.check },
+          `${sid}: verdict rests on judgement for ${ns.map(n => `AC ${n} (${acProof(verified.get(n)!.checked, state.check ?? '', true)})`).join(', ')}. ` +
+            'Validator verdict needs each criterion proven by command that runs in its "check".' +
+            (failedRun
+              ? `\nTracker ran check chaining them — ${fixed} — it exited ${failedRun.exitCode ?? 'without code'}${failedRun.timedOut ? ' (timed out)' : ''}` +
+                `${failedRun.output ? `:\n${clampOutput(failedRun.output, 8)}` : '.'}`
+              : ''),
+          (absent.length > 0
+            ? `Rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with \`&&\`. Real commands? re-send with "check":${JSON.stringify(fixed)}
 `
-          : '') +
-          // Audit 6guqongt, 2026-10-22: retries wrote paths relative to the validator's shell cwd.
-          `"check" runs from project root ${stepProjectRoot()}, not your shell's cwd: paths relative to root, another dir = \`cd <dir> && <cmd>\`.
+            : '') +
+            // Audit 6guqongt, 2026-10-22: retries wrote paths relative to the validator's shell cwd.
+            `"check" runs from project root ${stepProjectRoot()}, not your shell's cwd: paths relative to root, another dir = \`cd <dir> && <cmd>\`.
 ` +
-          `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
+            `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
 ` +
-          `Fact on disk the work did not write (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof, entry carries "exception":2 (removal: "exception":5): \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question. File the worker wrote is never proof.
+            `Fact on disk the work did not write (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof, entry carries "exception":2 (removal: "exception":5): \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question. File the worker wrote is never proof.
 ` +
-          `Past red step ("test seen failing first")? Entry carries "exception":4, read fix commit <c>'s parent: \`${activeRecipes().vcs.name} show <c>^:<path> | grep -q '<old line>'\`, \`! ${activeRecipes().vcs.name} show <c>^:<test> | grep -q '<test name>'\` — never put pre-fix file back in working copy.
+            `Past red step ("test seen failing first")? Entry carries "exception":4, read fix commit <c>'s parent: \`${activeRecipes().vcs.name} show <c>^:<path> | grep -q '<old line>'\`, \`! ${activeRecipes().vcs.name} show <c>^:<test> | grep -q '<test name>'\` — never put pre-fix file back in working copy.
 ` +
-          `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
+            `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
 ` +
-          `No command can exist (look on screen, wording, audit)? You check it YOURSELF (re-read, re-measure, look — worker record may be wrong or stale): met → add "judged":"<why it holds>" to that acChecks entry, re-send; not met → reject. ` +
-          `Requirement itself unclear? Only then ask user: ` +
-          `{"page":"question","task":"${sid}","confirmAcs":[${ns.join(',')}],"unclear":"<what in the requirement is unclear>","ask":"<the reading you need settled>","verify":"user says which reading holds","summary":"<~10 words>"}.`,
-        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
-      );
+            `No command can exist (look on screen, wording, audit)? You check it YOURSELF (re-read, re-measure, look — worker record may be wrong or stale): met → add "judged":"<why it holds>" to that acChecks entry, re-send; not met → reject. ` +
+            `Requirement itself unclear? Only then ask user: ` +
+            `{"page":"question","task":"${sid}","confirmAcs":[${ns.join(',')}],"unclear":"<what in the requirement is unclear>","ask":"<the reading you need settled>","verify":"user says which reading holds","summary":"<~10 words>"}.`,
+          '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+        );
     }
     // msg flxnk7bcrb63stgncy27: a validator wrote "lint not re-run by me", "CI gain unmeasured" and
     // approved. What it says it did not measure is not met by its verdict.
-    const admitted = [...verified.values()].filter(v => UNMEASURED.test(`${v.result ?? ''} ${v.judged ?? ''}`));
+    const admitted = [...verified.values()].filter(v =>
+      UNMEASURED.test(`${v.result ?? ''} ${v.judged ?? ''}`),
+    );
     if (admitted.length > 0)
       return promptError(
         { ...acEcho, check: state.check },
@@ -8121,11 +8470,20 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     let written: Set<string> | undefined;
     const gaps: string[] = [];
     for (const v of verified.values()) {
-      if (confirmedBy.has(v.ac) || trackerSeen.has(v.ac) || acProof(v.checked, check) === undefined) continue;
+      if (confirmedBy.has(v.ac) || trackerSeen.has(v.ac) || acProof(v.checked, check) === undefined)
+        continue;
       if (task.state === 'validating' ? v.judged?.trim() : v.exception === 1) continue;
-      if (v.exception !== undefined && READ_EXCEPTIONS.has(v.exception) && acProof(v.checked, check, true) === undefined) {
+      if (
+        v.exception !== undefined &&
+        READ_EXCEPTIONS.has(v.exception) &&
+        acProof(v.checked, check, true) === undefined
+      ) {
         if (v.exception !== 2) continue;
-        written ??= workerWrittenFiles(stepProjectRoot(), task.started_at ? msOf(task.started_at) : undefined, activeRecipes().vcs);
+        written ??= workerWrittenFiles(
+          stepProjectRoot(),
+          task.started_at ? msOf(task.started_at) : undefined,
+          activeRecipes().vcs,
+        );
         const own = readsWrittenFile(v.checked!, written);
         if (own === undefined) continue;
         gaps.push(`AC ${v.ac} reads ${own}, a file the work wrote — never proof`);
@@ -8183,7 +8541,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   if (task.state !== 'validating') {
     const uncommitted = uncommittedFiles(root, activeRecipes().vcs);
     if (uncommitted === null) unrunFloors.push('no VCS, so uncommitted work was not checked');
-    if (!declaresTypecheck(root)) unrunFloors.push('no `typecheck` script in package.json, so types were not checked');
+    if (!declaresTypecheck(root))
+      unrunFloors.push('no `typecheck` script in package.json, so types were not checked');
     if (uncommitted && uncommitted.length > 0) {
       return promptError(
         { ...acEcho, check: state.check },
@@ -8211,9 +8570,16 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // checkspace.ts. The task waits deferred; a re-sent complete on the same tree takes the result.
   const pinFootprint = assembledRun ? null : treeFootprint(root);
   const pinned = pinFootprint
-    ? (pinnedResult(root, state.check, formatFootprint(pinFootprint)) ?? passedRunForTask(root, task.id.toString(), state.check))
+    ? (pinnedResult(root, state.check, formatFootprint(pinFootprint)) ??
+      passedRunForTask(root, task.id.toString(), state.check))
     : null;
-  if (!assembledRun && !pinned && pinFootprint && task.state === 'in_progress' && isSlowCheck(root, state.check)) {
+  if (
+    !assembledRun &&
+    !pinned &&
+    pinFootprint &&
+    task.state === 'in_progress' &&
+    isSlowCheck(root, state.check)
+  ) {
     const waitsOn = queueSlowCheck(root, state.check, formatFootprint(pinFootprint), {
       task: task.id.toString(),
       payload: currentRawStep ?? '',
@@ -8224,8 +8590,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         reason: `slow check queued on pinned snapshot of tree: ${state.check}`,
         next: 'nothing: the harness judges it — a pass completes the task, a check failing twice reopens it with the output',
       });
-      console.log(`⏳ ${sid}: check is slow by its history — queued on pinned snapshot of tree, not run inline.`);
-      console.log('Harness judges it: pass completes task, failure is retried once, then reopens task with output attached.');
+      console.log(
+        `⏳ ${sid}: check is slow by its history — queued on pinned snapshot of tree, not run inline.`,
+      );
+      console.log(
+        'Harness judges it: pass completes task, failure is retried once, then reopens task with output attached.',
+      );
       console.log('RETURN NOW. Lane is free for another task.');
       return 0;
     }
@@ -8235,8 +8605,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // is 10 minutes) never reached the record below, so the check stayed unknown and ran inline, and
   // was killed, forever. Now the next `complete` queues it detached. USER, 2026-11-08.
   if (!assembledRun && !pinned)
-    recordCheckDuration(root, state.check, Math.max(slowCheckMs(), checkDuration(root, state.check)));
-  const result = assembledRun ?? pinned ?? runCheckSomewhere(state.check, root, undefined, inlineSlotWaitMs());
+    recordCheckDuration(
+      root,
+      state.check,
+      Math.max(slowCheckMs(), checkDuration(root, state.check)),
+    );
+  const result =
+    assembledRun ?? pinned ?? runCheckSomewhere(state.check, root, undefined, inlineSlotWaitMs());
   if (!assembledRun && !pinned) recordCheckDuration(root, state.check, Date.now() - startedAt);
   if (!result.ok) {
     console.log(stepLine({ ...acEcho, evidence: state.evidence }));
@@ -8384,7 +8759,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     ...(task.pending_review ? { pending_review: undefined } : {}),
     ...(isValidationVerdict && state.request ? { verdict_request: state.request.trim() } : {}),
   });
-  const { unblocked, expiring } = await completeTask(db, task.id, { allowOpenChildren: disclaimsSubtree });
+  const { unblocked, expiring } = await completeTask(db, task.id, {
+    allowOpenChildren: disclaimsSubtree,
+  });
   const unreadResearch = (task.research ?? []).filter(r => r.state === 'answered' && !r.read);
   if (unreadResearch.length > 0) {
     console.log(
@@ -8413,13 +8790,19 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
     ),
   );
-  if (assembledRun) console.log(`  "check" lacked some "checked" commands — tracker chained them, ran: ${state.check} → exit 0`);
+  if (assembledRun)
+    console.log(
+      `  "check" lacked some "checked" commands — tracker chained them, ran: ${state.check} → exit 0`,
+    );
   // Printed as well as stamped: the verdict line is what the validator reads back, and a receipt
   // that says DONE without saying which tree it was measured on is the receipt this exists to fix.
   if (freshness) console.log(freshness);
   if (judgement.size > 0)
     console.log(
-      `Judgement only, no executable proof ran: ${[...judgement.keys()].sort((a, b) => a - b).map(n => `AC ${n}`).join(', ')}.`,
+      `Judgement only, no executable proof ran: ${[...judgement.keys()]
+        .sort((a, b) => a - b)
+        .map(n => `AC ${n}`)
+        .join(', ')}.`,
     );
   if (unrunFloors.length > 0) console.log(`Not checked by machine: ${unrunFloors.join('; ')}.`);
   if (reloadAsk) console.log(`▶ Tell user: ${reloadAsk}`);
@@ -8524,9 +8907,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0), and it is now AWAITING VALIDATION. Nothing left for YOU to send for it.`,
     ),
   );
-  console.log(
-    'This worker is done — report back. Parent spawns fresh worker for next task.',
-  );
+  console.log('This worker is done — report back. Parent spawns fresh worker for next task.');
   return 0;
 }
 
@@ -8785,7 +9166,9 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
   // read against the ask. Nothing below this line runs when it already answers. See
   // `resolveQuestionFromTopics`.
   // Never for a confirm ask: what the user sees on screen is not in any index.
-  const fromIndex = state.confirmAcs ? undefined : await resolveQuestionFromTopics(db, state, task, sid);
+  const fromIndex = state.confirmAcs
+    ? undefined
+    : await resolveQuestionFromTopics(db, state, task, sid);
   if (fromIndex !== undefined) return fromIndex;
   if (state.confirmAcs && task.state !== 'validating')
     return promptError(
@@ -8804,7 +9187,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       '{"help":"question"} = park user decision.',
     );
   if (state.confirmAcs?.length) {
-    const seen =subtasksDoneAcs(taskCriteria(task), await getChildren(db, task.id));
+    const seen = subtasksDoneAcs(taskCriteria(task), await getChildren(db, task.id));
     const own = state.confirmAcs.filter(n => seen.has(n));
     if (own.length > 0)
       return promptError(
@@ -8816,7 +9199,9 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
   }
   const questionId = newQuestionId();
   await appendTaskQuestion(db, task.id, {
-    ask: state.confirmAcs?.length ? `Unclear in the requirement: ${state.unclear!.trim()}\n\n${state.ask}` : state.ask,
+    ask: state.confirmAcs?.length
+      ? `Unclear in the requirement: ${state.unclear!.trim()}\n\n${state.ask}`
+      : state.ask,
     asked_at: new DateTime(),
     id: questionId,
     summary: state.summary,
@@ -8906,7 +9291,8 @@ async function resolveQuestionFromTopics(
     const entry = await findTopicEntryById(db, state.topicId.trim());
     // Only a tag this task CARRIES may answer it — the same gate the automatic match is held to.
     // An entry from an unvetted subject is a rule nobody judged to govern this work.
-    const owner = entry && entryFitsLane(entry, 'task') && tags.find(tag => entry.tags.includes(tag));
+    const owner =
+      entry && entryFitsLane(entry, 'task') && tags.find(tag => entry.tags.includes(tag));
     if (!entry || !owner)
       return promptError(
         { page: 'question', task: sid, topicId: state.topicId },
@@ -9001,9 +9387,7 @@ async function settleQuestionFromTopic(
   console.log(`  answered from: topic "${answer.tag}", entry [${handle}]`);
   for (const line of topicEntryLines(answer.entry)) console.log(line);
   console.log('');
-  console.log(
-    'Those are words index holds, verbatim — act on them as part of ask and carry on.',
-  );
+  console.log('Those are words index holds, verbatim — act on them as part of ask and carry on.');
   console.log(
     `If that entry genuinely does NOT answer you, say so and question goes to user: {"page":"question","task":"${sid}","ask":"<the same ask>","verify":"<done-when>","summary":"<~10 words>","escalate":true}`,
   );
@@ -9305,8 +9689,7 @@ async function runQuestionAcknowledge(
   );
   console.log(`  ask:    "${target.ask}"`);
   if (target.answer) console.log(`  answer: ${target.answer}`);
-  if (target.settled)
-    console.log(`  settled on evidence (NOT user's words): ${target.settled}`);
+  if (target.settled) console.log(`  settled on evidence (NOT user's words): ${target.settled}`);
   return 0;
 }
 
@@ -9686,7 +10069,9 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
     if (same || (open.length > 0 && state.confirm !== true)) {
       const sid = shortId(task.id);
       const listed = open
-        .map(n => `[${shortId(n.id)}] ${n.answer === undefined ? 'unanswered' : 'answered'}: ${n.ask}`)
+        .map(
+          n => `[${shortId(n.id)}] ${n.answer === undefined ? 'unanswered' : 'answered'}: ${n.ask}`,
+        )
         .join('\n    ');
       return promptError(
         { page: 'note', task: sid, ask: state.ask },
@@ -9936,7 +10321,7 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
 const USER_FINISH_STAMP =
   'Verified: NOT VERIFIED HERE — the USER marked this finished from the dashboard. ' +
   'No check was executed and no acceptance criterion was verified by this completion; ' +
-  'it is the user\'s own ruling that the work is done.';
+  "it is the user's own ruling that the work is done.";
 
 /**
  * A TASK THE USER CLOSED STAYS CLOSED TO AGENTS. The board's Finish works on a row a worker is
@@ -10016,7 +10401,9 @@ async function runUserFinish(db: Surreal, task: TaskRecord, sid: string): Promis
 
   console.log(stepLine({ page: 'state', task: sid, to: 'done', fromUser: true }));
   console.log(
-    clampVerdict(`\u2713 ${sid} "${orderText(task)}" \u2192 done \u2014 the user's ruling, unchecked.`),
+    clampVerdict(
+      `\u2713 ${sid} "${orderText(task)}" \u2192 done \u2014 the user's ruling, unchecked.`,
+    ),
   );
   if (unfinished.length > 0) console.log(`${unfinished.length} subtask(s) marked done with it.`);
   if (unblocked.length > 0) {
@@ -10450,9 +10837,7 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
       console.log(
         `Step: confirm — this would DROP ${dropping.length} of ${sid}'s ${storedAcs.length} acceptance criteri${storedAcs.length === 1 ? 'on' : 'a'}, and nothing has been written yet.`,
       );
-      console.log(
-        '  Dropping — completion gate will no longer check these, and there is no undo:',
-      );
+      console.log('  Dropping — completion gate will no longer check these, and there is no undo:');
       for (const n of dropsInput) console.log(`    ${n}. "${storedAcs[n - 1] ?? ''}"`);
       console.log(
         `  Keeping: ${keeping.length > 0 ? keeping.map((a, i) => `${i + 1}. ${a}`).join(' | ') : '(none — completion gate would have nothing to check this task against)'}`,
@@ -10536,7 +10921,12 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
   // A rewritten ask is written against the code as it is now, so its premise is confirmed now, and
   // the files read for it join the list the premise check watches.
   const files = normalizeFiles(stepProjectRoot(), [...task.files, ...(state.files ?? [])]);
-  if (changed.length > 0 || newAcs.length > 0 || dropped.length > 0 || files.length > task.files.length)
+  if (
+    changed.length > 0 ||
+    newAcs.length > 0 ||
+    dropped.length > 0 ||
+    files.length > task.files.length
+  )
     await updateTaskFields(db, task.id, {
       premise_at: Date.now(),
       ...(files.length > task.files.length ? { files } : {}),
@@ -10544,11 +10934,13 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
   // USER RULING, 2026-11-09 (rkmwkz7xpw7vee67lfv5): a widened scope written onto a finished task
   // stayed "done", so it was never worked and nothing said so. New scope reopens it, with the same
   // stale-evidence stamp `runState` writes; summary and tags are cosmetic and leave it finished.
-  const scopeChanged = fields.verify !== undefined || fields.title !== undefined || newAcs.length > 0;
+  const scopeChanged =
+    fields.verify !== undefined || fields.title !== undefined || newAcs.length > 0;
   const reopened = scopeChanged && (task.state === 'done' || task.state === 'validating');
   if (reopened) {
     await setTaskState(db, task.id, 'open');
-    const note = 'Reopened by revise — scope changed after completion; prior evidence is stale, re-verify via check.';
+    const note =
+      'Reopened by revise — scope changed after completion; prior evidence is stale, re-verify via check.';
     await updateTaskFields(db, task.id, {
       dx_notes: task.dx_notes ? `${task.dx_notes}\n${note}` : note,
       ac_checks: undefined,
@@ -10652,11 +11044,19 @@ async function reopenForUserContext(
  * note on a task under it would reopen nothing anyone serves. Their note is the reason to retry:
  * every deferred ancestor is woken. Returns the short ids woken.
  */
-async function wakeDeferredAncestors(db: Surreal, task: TaskRecord, noteHandle: string): Promise<string[]> {
+async function wakeDeferredAncestors(
+  db: Surreal,
+  task: TaskRecord,
+  noteHandle: string,
+): Promise<string[]> {
   const woken: string[] = [];
   for (const above of await getAncestors(db, task.id)) {
     if (above.deferred_until === undefined && above.deferred_on === undefined) continue;
-    await resumeTask(db, above.id, `the user added context to ${shortId(task.id)} under it, note [${noteHandle}]`);
+    await resumeTask(
+      db,
+      above.id,
+      `the user added context to ${shortId(task.id)} under it, note [${noteHandle}]`,
+    );
     woken.push(shortId(above.id));
   }
   return woken;
@@ -10744,7 +11144,7 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
           'it is not optional background, act on it before you finish.'
       : CLI.caller === 'supervisor'
         ? `SUPERVISOR added handoff to this task while you were working it: "${clampNotice(state.note)}" — ` +
-          'weigh it against code and user\'s rulings; it is not user speaking.'
+          "weigh it against code and user's rulings; it is not user speaking."
         : `context was added to this task while you were working it: "${clampNotice(state.note)}"`,
     undefined, // lane: whatever the caller declared; the process-derived caller carries who wrote
     // forceNotify: neither the user nor the supervisor is a lane, so the lane gate would drop this
@@ -10753,7 +11153,8 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   );
   console.log(clampVerdict(`✓ enriched ${shortId(task.id)} "${orderText(task)}".`));
   if (reopenedFrom) console.log(`  reopened: was [${reopenedFrom}], now [open].`);
-  if (wokenAncestors.length) console.log(`  woke deferred ancestor(s): ${wokenAncestors.join(', ')}.`);
+  if (wokenAncestors.length)
+    console.log(`  woke deferred ancestor(s): ${wokenAncestors.join(', ')}.`);
   // The handle, HERE, because not printing it is what forced an extra `show` on the caller who
   // then wanted to retire the note this one replaces (ydck9z4l71x3xmtgdros): `correct-note` and
   // `supersede-note` address notes by handle, and until now the only surface that printed one was
@@ -10772,7 +11173,9 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   try {
     for (const line of await topicIndexPromptLines(db, task)) console.log(line);
   } catch (err) {
-    console.error(`topic index pointer skipped: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(
+      `topic index pointer skipped: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   return 0;
 }
@@ -11361,9 +11764,7 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
   console.log(`  governs: ${governs.text}`);
   console.log(
     `  Undo: {"page":"supersede-note","task":"${sid}","note":"${found.note.id}","clear":true}.` +
-      (created && !created.duplicate
-        ? ' Note this call wrote STAYS — no page removes note.'
-        : ''),
+      (created && !created.duplicate ? ' Note this call wrote STAYS — no page removes note.' : ''),
   );
   return 0;
 }
@@ -11510,7 +11911,9 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
   if (isDeferred(task)) console.log(`Deferred: ${deferralText(task).replace(/^deferred /, '')}`);
   for (const c of children) {
     if (c.state === 'open' && isDeferred(c)) {
-      console.log(`Held by subtask ${shortId(c.id)} "${c.summary || c.title}" — ${deferralText(c)}`);
+      console.log(
+        `Held by subtask ${shortId(c.id)} "${c.summary || c.title}" — ${deferralText(c)}`,
+      );
     }
   }
   console.log('Body:');
@@ -11650,9 +12053,7 @@ async function runWrites(db: Surreal, state: StepState): Promise<number> {
   const pageColumn = Math.max(...entries.map(entry => entry.page.length)) + 2;
   for (const entry of entries) console.log(writeLogRow(entry, pageColumn));
   if (entries.length >= WRITE_LOG_LIMIT)
-    console.log(
-      `  … log holds most recent ${WRITE_LOG_LIMIT}; anything older has fallen off.`,
-    );
+    console.log(`  … log holds most recent ${WRITE_LOG_LIMIT}; anything older has fallen off.`);
   console.log('');
   console.log(
     'Each row is write that COMMITTED. One that is here landed, though it may be sibling ' +
@@ -11675,7 +12076,8 @@ function writeLogRow(entry: WriteLogEntry, pageColumn: number): string {
 
 /** A line the harness writes about itself when the board changes folder (`src/extension/index.ts`):
  *  echoed into a progress entry it tells a resuming worker nothing about the task (user, 2026-10-02). */
-const ROUTINE_EVENT = /^(board switched to|switch to|folder tab (imported|created|activated|closed)\b)/i;
+const ROUTINE_EVENT =
+  /^(board switched to|switch to|folder tab (imported|created|activated|closed)\b)/i;
 
 /** `progress` — append a timestamped entry to a task's handoff/work-done log (`work_log`),
  * DURING work, distinct from `enrich`'s freeform context and from the final `complete` stamp. The
@@ -11746,7 +12148,8 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
   const entry = `[${new Date().toISOString()}] ${by}${state.text.trim()}`;
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ logged progress on ${sid} "${orderText(task)}": ${entry}`));
-  if (state.role !== 'triage') for (const line of await momentLines(db, task, 'progress')) console.log(line);
+  if (state.role !== 'triage')
+    for (const line of await momentLines(db, task, 'progress')) console.log(line);
   // End rules ride the first progress log of a run, so the first complete is not stopped to show
   // them. Measured 2026-10-21 (fqa9bwwhfvafao5qm5dw): 21 such stops in 10h, one extra turn each.
   if (state.role !== 'triage' && task.state === 'in_progress' && !momentShown(task, 'end')) {
@@ -11865,18 +12268,33 @@ async function runResearch(db: Surreal, state: StepState): Promise<number> {
   const usage =
     'Send: {"page":"research","task":"<id>","question":"<what to find out>","context":"<all it needs>","skills":["<name>"]}';
   const { task, error } = await resolveTask(db, state.task);
-  if (!task) return promptError({ page: 'research' }, error ?? 'task not found.', usage, '{"help":"research"}');
+  if (!task)
+    return promptError(
+      { page: 'research' },
+      error ?? 'task not found.',
+      usage,
+      '{"help":"research"}',
+    );
   const sid = shortId(task.id);
   const records = task.research ?? [];
 
   if (state.id) {
     const at = records.findIndex(r => r.id === state.id);
-    if (at < 0) return promptError({ page: 'research', task: sid }, `no research ${state.id} on ${sid}.`, usage);
+    if (at < 0)
+      return promptError(
+        { page: 'research', task: sid },
+        `no research ${state.id} on ${sid}.`,
+        usage,
+      );
     const r = records[at];
     let next: ResearchRecord = r;
     if (state.answer?.trim() || state.failed?.trim()) {
       if (r.state !== 'running') {
-        return promptError({ page: 'research', task: sid }, `research ${r.id} is ${r.state}, not running.`, usage);
+        return promptError(
+          { page: 'research', task: sid },
+          `research ${r.id} is ${r.state}, not running.`,
+          usage,
+        );
       }
       next = state.answer?.trim()
         ? { ...r, state: 'answered', answer: state.answer.trim() }
@@ -11890,7 +12308,10 @@ async function runResearch(db: Surreal, state: StepState): Promise<number> {
       console.log(`  skills: ${r.skills.length ? r.skills.join(', ') : 'none'}`);
       if (r.answer) console.log(`  ${r.state === 'answered' ? 'answer' : 'reason'}: ${r.answer}`);
     }
-    if (next !== r) await updateTaskFields(db, task.id, { research: records.map((x, i) => (i === at ? next : x)) });
+    if (next !== r)
+      await updateTaskFields(db, task.id, {
+        research: records.map((x, i) => (i === at ? next : x)),
+      });
     return 0;
   }
 
@@ -11907,11 +12328,17 @@ async function runResearch(db: Surreal, state: StepState): Promise<number> {
   const norm = (q: string) => q.trim().toLowerCase();
   const same = records.find(r => r.state === 'running' && norm(r.question) === norm(question));
   if (same) {
-    console.log(`research ${same.id} is already running on ${sid} for this question; no second one.`);
+    console.log(
+      `research ${same.id} is already running on ${sid} for this question; no second one.`,
+    );
     return 0;
   }
   if (task.state !== 'in_progress') {
-    return promptError({ page: 'research', task: sid }, `${sid} is ${task.state}; only an in-progress task spawns research.`, usage);
+    return promptError(
+      { page: 'research', task: sid },
+      `${sid} is ${task.state}; only an in-progress task spawns research.`,
+      usage,
+    );
   }
   const running = records.filter(r => r.state === 'running').length;
   if (running >= RESEARCH_PER_TASK) {
@@ -11932,7 +12359,9 @@ async function runResearch(db: Surreal, state: StepState): Promise<number> {
   const [rows] = await db.query<[{ research?: ResearchRecord[] }[]]>(
     'SELECT research FROM task WHERE research != NONE',
   );
-  const globalRunning = (rows ?? []).flatMap(t => t.research ?? []).filter(r => r.state === 'running').length;
+  const globalRunning = (rows ?? [])
+    .flatMap(t => t.research ?? [])
+    .filter(r => r.state === 'running').length;
   if (globalRunning >= RESEARCH_GLOBAL) {
     return promptError(
       { page: 'research', task: sid },
@@ -11953,7 +12382,9 @@ async function runResearch(db: Surreal, state: StepState): Promise<number> {
     created_at: new Date().toISOString(),
   };
   await updateTaskFields(db, task.id, { research: [...records, record] });
-  console.log(`✓ research ${id} running on ${sid}. Keep working; read it later with {"page":"research","task":"${sid}","id":"${id}"}.`);
+  console.log(
+    `✓ research ${id} running on ${sid}. Keep working; read it later with {"page":"research","task":"${sid}","id":"${id}"}.`,
+  );
   return 0;
 }
 
@@ -11966,7 +12397,8 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
     'Send: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits for>","next":"<what to redo, then what>"} ' +
     '(or "on":"<condition>" instead of / beside "until")';
   const { task, error } = await resolveTask(db, state.task);
-  if (!task) return promptError({ page: 'defer' }, error ?? 'task not found.', usage, '{"help":"defer"}');
+  if (!task)
+    return promptError({ page: 'defer' }, error ?? 'task not found.', usage, '{"help":"defer"}');
   const sid = shortId(task.id);
   if (state.clear) {
     await resumeTask(db, task.id, state.reason?.trim() || 'resumed');
@@ -11976,9 +12408,14 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
   const on = typeof state.on === 'string' && state.on.trim() ? state.on.trim() : undefined;
   const until = state.until ? new Date(state.until) : undefined;
   if (until && Number.isNaN(until.getTime())) {
-    return promptError({ page: 'defer', task: sid }, `"until" is not a time: ${state.until}.`, usage);
+    return promptError(
+      { page: 'defer', task: sid },
+      `"until" is not a time: ${state.until}.`,
+      usage,
+    );
   }
-  if (!until && !on) return promptError({ page: 'defer', task: sid }, 'nothing to wait for.', usage);
+  if (!until && !on)
+    return promptError({ page: 'defer', task: sid }, 'nothing to wait for.', usage);
   // The host lifts only `mcp:*` conditions (`tendDeferred`); any other one holds the task forever.
   if (on && !/^mcp:\S+$/.test(on)) {
     return promptError(
@@ -11989,7 +12426,8 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
       usage,
     );
   }
-  if (!state.reason?.trim()) return promptError({ page: 'defer', task: sid }, '"reason" is missing.', usage);
+  if (!state.reason?.trim())
+    return promptError({ page: 'defer', task: sid }, '"reason" is missing.', usage);
   if (!state.next?.trim()) {
     return promptError(
       { page: 'defer', task: sid },
@@ -12096,21 +12534,30 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
         '{"help":"complete"} = per-AC verification.',
       );
     }
-    current.set(n, { ac: n, checked: c.checked, result: c.result, ...(c.exception !== undefined ? { exception: c.exception } : {}), ...wiringOf(c), ...acceptanceOf(c) });
+    current.set(n, {
+      ac: n,
+      checked: c.checked,
+      result: c.result,
+      ...(c.exception !== undefined ? { exception: c.exception } : {}),
+      ...wiringOf(c),
+      ...acceptanceOf(c),
+    });
   }
   await updateTaskFields(db, task.id, {
     [field]:
       current.size === 0
         ? undefined
-        : [...current.values()].map(({ ac, checked, result, subtask, exception, reachedFrom, noEntryPoint, ...rest }) => ({
-            ac,
-            checked: checked!,
-            result: result!,
-            ...(subtask ? { subtask } : {}),
-            ...(exception !== undefined ? { exception } : {}),
-            ...wiringOf({ reachedFrom, noEntryPoint }),
-            ...acceptanceOf(rest),
-          })),
+        : [...current.values()].map(
+            ({ ac, checked, result, subtask, exception, reachedFrom, noEntryPoint, ...rest }) => ({
+              ac,
+              checked: checked!,
+              result: result!,
+              ...(subtask ? { subtask } : {}),
+              ...(exception !== undefined ? { exception } : {}),
+              ...wiringOf({ reachedFrom, noEntryPoint }),
+              ...acceptanceOf(rest),
+            }),
+          ),
   });
   for (const c of checks) {
     console.log(
@@ -12994,14 +13441,23 @@ async function runSkills(db: Surreal, state: StepState): Promise<number> {
     // 6guqongt, 2026-10-22: unranked, it sat behind the UI tasks that needed its skills.
     const tagFirst = async (id: RecordId<'task'>) => {
       if ((await getTask(db, id))?.priority === undefined)
-        await prioritizeTask(db, id, { first: true }, 'untagged skills stay hidden from every lane until this lands');
+        await prioritizeTask(
+          db,
+          id,
+          { first: true },
+          'untagged skills stay hidden from every lane until this lands',
+        );
     };
     if (count === 0 || open) {
       if (count && open) await tagFirst(open as RecordId<'task'>);
       console.log(JSON.stringify({ task: count && open ? shortId(open) : null }));
       return 0;
     }
-    const created = await insertTask(db, { ...taggingTask(count), state: 'open', tags: [TAGGING_TASK_TAG] });
+    const created = await insertTask(db, {
+      ...taggingTask(count),
+      state: 'open',
+      tags: [TAGGING_TASK_TAG],
+    });
     await tagFirst(created.id);
     console.log(JSON.stringify({ task: shortId(created.id) }));
     return 0;
@@ -13015,7 +13471,9 @@ async function runSkills(db: Surreal, state: StepState): Promise<number> {
   }
   const only = state.only ? new Set(state.only) : undefined;
   // `tags: []` = the model is never offered the skill: no lane can use it, so no read shows it.
-  const rows = (await listSkills(db)).filter(r => (!only || only.has(r.name)) && r.tags?.length !== 0);
+  const rows = (await listSkills(db)).filter(
+    r => (!only || only.has(r.name)) && r.tags?.length !== 0,
+  );
   if (state.untagged) {
     console.log(stepLine({ page: 'skills', untagged: true }));
     console.log('');
@@ -13023,7 +13481,14 @@ async function runSkills(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
   const tags = state.tags === undefined ? [] : [state.tags].flat();
-  console.log(stepLine({ page: 'skills', ...(tags.length ? { tags } : {}), ...(state.search ? { search: state.search } : {}), ...(state.all ? { all: true } : {}) }));
+  console.log(
+    stepLine({
+      page: 'skills',
+      ...(tags.length ? { tags } : {}),
+      ...(state.search ? { search: state.search } : {}),
+      ...(state.all ? { all: true } : {}),
+    }),
+  );
   console.log('');
   if (tags.length) console.log(skillsForTags(rows, tags, await listTagDescriptions(db)));
   else if (state.search) console.log(searchSkills(rows, state.search));
@@ -13187,6 +13652,7 @@ async function runInterrupt(db: Surreal, state: StepState): Promise<number> {
     `Agent paused on task "${orderText(active)}" for urgent work`,
   );
   await setTaskState(db, target.id, 'in_progress');
+  stampClaim(target.id.toString());
   emitTaskNotification(targetSid, 'started', `Agent started on task "${orderText(target)}"`);
   console.log(
     clampVerdict(
@@ -13242,7 +13708,12 @@ async function closeFolderStore(store: Surreal): Promise<void> {
 }
 
 async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
-  const echo = { page: 'move-folder', task: state.task, message: state.message, folder: state.folder };
+  const echo = {
+    page: 'move-folder',
+    task: state.task,
+    message: state.message,
+    folder: state.folder,
+  };
   const help = '{"help":"move-folder"} = move work to another folder.';
   const example =
     'Example: {"page":"move-folder","task":"<short-id>","folder":"/abs/path/to/other/folder"}';
@@ -13255,7 +13726,13 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
       example,
     );
   if (!state.folder?.trim())
-    return promptError(echo, 'no "folder" given.', 'Add "folder": other tracker folder.', help, example);
+    return promptError(
+      echo,
+      'no "folder" given.',
+      'Add "folder": other tracker folder.',
+      help,
+      example,
+    );
 
   const here = stepProjectRoot();
   const folder = isAbsolute(state.folder) ? resolve(state.folder) : resolve(here, state.folder);
@@ -13287,11 +13764,17 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
   if (rooted.length > 0) {
     console.log(stepLine(echo));
     console.log('');
-    console.log(`⚠ ${rooted.length} finding(s) in this move would land at root in ${folder}, where a finding never sits:`);
+    console.log(
+      `⚠ ${rooted.length} finding(s) in this move would land at root in ${folder}, where a finding never sits:`,
+    );
     for (const t of rooted)
-      console.log(`  ${shortId(t.id)}  "${orderText(t)}" — its parent ${shortId(t.parent!)} stays here`);
+      console.log(
+        `  ${shortId(t.id)}  "${orderText(t)}" — its parent ${shortId(t.parent!)} stays here`,
+      );
     const parents = [...new Set(rooted.map(t => shortId(t.parent!)))].join(', ');
-    console.log(`  Fix: move parent ${parents} instead (it takes the finding along), or {"page":"move"} the finding under another task first. Nothing moved.`);
+    console.log(
+      `  Fix: move parent ${parents} instead (it takes the finding along), or {"page":"move"} the finding under another task first. Nothing moved.`,
+    );
     return 1;
   }
   // The user's move takes a worked task off its run too: its row leaves this folder, so the lane
@@ -13327,9 +13810,13 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     console.log(`Step: move-folder — these move to ${folder} together:`);
     for (const line of bundleLines(bundle)) console.log(line);
     if (triaging.length > 0)
-      console.log(`${triaging.length} message(s) are taken off the triage run here; triage there reads them.`);
+      console.log(
+        `${triaging.length} message(s) are taken off the triage run here; triage there reads them.`,
+      );
     if (held.length > 0)
-      console.log(`${held.length} task(s) are taken off the worker running them here; lanes there carry them on.`);
+      console.log(
+        `${held.length} task(s) are taken off the worker running them here; lanes there carry them on.`,
+      );
     console.log('Ids stay same. Each moved row gets move time as its creation time.');
     console.log('Add "confirm":true and re-send to move. Nothing is moved yet.');
     console.log(resendLine({ ...echo, folder, confirm: true }));
@@ -13353,7 +13840,12 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
   try {
     await writeBundle(target, bundle, folder);
   } catch (err) {
-    return promptError(echo, `writing to ${folder} failed: ${(err as Error).message}. Nothing moved.`, 'Fix cause, then move again.', help);
+    return promptError(
+      echo,
+      `writing to ${folder} failed: ${(err as Error).message}. Nothing moved.`,
+      'Fix cause, then move again.',
+      help,
+    );
   } finally {
     await closeFolderStore(target);
   }
@@ -13817,9 +14309,7 @@ async function runOrder(db: Surreal, _state: StepState): Promise<number> {
     const why = await explainPick(db, next.id);
     if (why) console.log(explainPickLine(why));
   }
-  console.log(
-    'Read-only — this page never writes. Change order with {"page":"prioritize", ...}.',
-  );
+  console.log('Read-only — this page never writes. Change order with {"page":"prioritize", ...}.');
   return 0;
 }
 
@@ -13864,9 +14354,7 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
     }
     await clearPriority(db, task.id);
     console.log(stepLine({ page: 'prioritize', task: sid, clear: true }));
-    console.log(
-      `✓ lifted priority from ${sid} "${orderText(task)}" — it rejoins normal order.`,
-    );
+    console.log(`✓ lifted priority from ${sid} "${orderText(task)}" — it rejoins normal order.`);
   } else {
     if (state.before !== undefined && state.after !== undefined)
       return promptError(
@@ -14633,8 +15121,7 @@ async function topicIndexPromptLines(db: Surreal, task: TaskRecord): Promise<str
     .map(c => c.tag);
   const parts = [`Topics — ${candidates.length} tag(s) in index carry standing context`];
   // On `show`, `enrich` and `retag` no entries were printed, so the carried tag names still inform.
-  if (carried.length > 0)
-    parts.push(`this task carries ${carried.join(', ')}`);
+  if (carried.length > 0) parts.push(`this task carries ${carried.join(', ')}`);
   if (closest.length > 0) parts.push(`closest unset: ${closest.join(', ')}`);
   return [
     `${parts.join('; ')}.`,
@@ -14643,12 +15130,15 @@ async function topicIndexPromptLines(db: Surreal, task: TaskRecord): Promise<str
   ];
 }
 
-const PER_ITEM_PATTERN = /\beach of (?:the )?(?:top |first |last )?(\d+|two|three|four|five|six|seven|eight|nine|ten)\b/i;
+const PER_ITEM_PATTERN =
+  /\beach of (?:the )?(?:top |first |last )?(\d+|two|three|four|five|six|seven|eight|nine|ten)\b/i;
 
 /** Start-page nudge: ACs that measure "each of the top N" items → file one child per item. */
 export function perItemSplitLine(sid: string, task: TaskRecord, hasChildren: boolean): string {
   if (hasChildren) return '';
-  const hit = [task.title, task.verify ?? '', ...(task.acs ?? [])].map(t => PER_ITEM_PATTERN.exec(t)).find(m => m);
+  const hit = [task.title, task.verify ?? '', ...(task.acs ?? [])]
+    .map(t => PER_ITEM_PATTERN.exec(t))
+    .find(m => m);
   if (!hit) return '';
   return (
     `PER-ITEM WORK: criteria say "${hit[0]}" — N independent items, each with its own measure. ` +
@@ -14729,7 +15219,11 @@ function momentMeant(at: unknown): GuidanceMoment | undefined {
  * The user's rules for one MOMENT of a task worker's run (`moment/*`, see `MOMENT_TAGS`) that fit
  * this task: subject-free ones, and ones under a subject tag the task carries.
  */
-async function momentRules(db: Surreal, task: TaskRecord, moment: GuidanceMoment): Promise<TopicRecord[]> {
+async function momentRules(
+  db: Surreal,
+  task: TaskRecord,
+  moment: GuidanceMoment,
+): Promise<TopicRecord[]> {
   const own = task.tags ?? [];
   return (await listMomentEntries(db, moment, 'task')).filter(entry => {
     const subjects = entry.tags.filter(tag => !isScopeTag(tag));
@@ -14748,7 +15242,9 @@ async function momentLines(
   moment: GuidanceMoment,
   { subjectOnly = false } = {},
 ): Promise<string[]> {
-  const rules = (await momentRules(db, task, moment)).filter(entry => !subjectOnly || !isSubjectFree(entry));
+  const rules = (await momentRules(db, task, moment)).filter(
+    entry => !subjectOnly || !isSubjectFree(entry),
+  );
   if (rules.length === 0) return [];
   return [
     `USER RULES, ${MOMENT_NAME[moment]} — do each. Each covers only folder holding this .guide ("commit" = files under it):`,
@@ -14791,7 +15287,9 @@ async function runMoment(db: Surreal, state: StepState): Promise<number> {
         `"at" must be one of ${GUIDANCE_MOMENTS.map(m => `"${m}" (${MOMENT_NAME[m].toLowerCase()})`).join(', ')}.`,
       meant
         ? `Send: {"page":"moment","task":"${sid}","at":"${meant}"}`
-        : GUIDANCE_MOMENTS.map(m => `Send: {"page":"moment","task":"${sid}","at":"${m}"}`).join('\n'),
+        : GUIDANCE_MOMENTS.map(m => `Send: {"page":"moment","task":"${sid}","at":"${m}"}`).join(
+            '\n',
+          ),
       usage,
     );
   }
@@ -14818,7 +15316,10 @@ function isSubjectFree(entry: TopicRecord): boolean {
 }
 
 /** Groups of standing entries as the brief prints them, and the ids whose detail was cut. */
-function standingBlocks(carried: { tag: string; entries: TopicRecord[] }[]): { blocks: string[]; cut: string[] } {
+function standingBlocks(carried: { tag: string; entries: TopicRecord[] }[]): {
+  blocks: string[];
+  cut: string[];
+} {
   const cut: string[] = [];
   const blocks = carried.flatMap(({ tag, entries }) => [
     `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
@@ -14843,15 +15344,24 @@ const FIX_RULE_LINE =
   '  Rule wrong or out of date? Fix shared base, never work around it, or next worker hits same problem. Remove it: {"page":"topic","topicId":"<the [t......] id above>","clear":true}.';
 
 /** What every run of `lane` reads alike: `all-work` and the lane's own tag, no task tags. */
-function laneStanding(db: Surreal, lane: GuidanceLane): Promise<{ tag: string; entries: TopicRecord[] }[]> {
+function laneStanding(
+  db: Surreal,
+  lane: GuidanceLane,
+): Promise<{ tag: string; entries: TopicRecord[] }[]> {
   return listTopicEntriesForTags(db, briefTopicTags([], lane), { lane });
 }
 
-async function topicContextLines(db: Surreal, task: TaskRecord, lane: GuidanceLane): Promise<string[]> {
+async function topicContextLines(
+  db: Surreal,
+  task: TaskRecord,
+  lane: GuidanceLane,
+): Promise<string[]> {
   let carried = await listTopicEntriesForTags(db, briefTopicTags(task.tags ?? [], lane), { lane });
   const inPrompt = laneRulesInPrompt(lane);
   if (inPrompt) {
-    const shared = new Set((await laneStanding(db, lane)).flatMap(g => g.entries.map(e => String(e.id))));
+    const shared = new Set(
+      (await laneStanding(db, lane)).flatMap(g => g.entries.map(e => String(e.id))),
+    );
     carried = carried
       .map(({ tag, entries }) => ({ tag, entries: entries.filter(e => !shared.has(String(e.id))) }))
       .filter(g => g.entries.length > 0);
@@ -14989,8 +15499,8 @@ async function assignTopicTags(
       indexed.length === 0
         ? 'Index is empty. File context first: {"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}.'
         : `Index carries: ${indexed.map(t => t.tag).join(', ')}. File context under new ` +
-          'subject first ({"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}), or apply a ' +
-          'plain tag that carries none with {"page":"retag"}.',
+            'subject first ({"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}), or apply a ' +
+            'plain tag that carries none with {"page":"retag"}.',
       '{"help":"topic"} = per-tag index of reusable context.',
     );
 
@@ -15025,7 +15535,9 @@ async function showTopicCandidates(db: Surreal, task: TaskRecord): Promise<numbe
   if (candidates.length === 0) {
     console.log('Step: topic — index is empty. Nothing has been filed under any tag yet.');
     console.log('');
-    console.log('File first entry: {"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}.');
+    console.log(
+      'File first entry: {"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}.',
+    );
     return 0;
   }
   console.log(
@@ -15037,12 +15549,12 @@ async function showTopicCandidates(db: Surreal, task: TaskRecord): Promise<numbe
   const column = Math.max(...shown.map(c => c.tag.length)) + 2;
   for (const c of shown) {
     const count = `${c.entries} entr${c.entries === 1 ? 'y' : 'ies'}`;
-    console.log(`  ${c.tag.padEnd(column)}${c.relevance.toFixed(2)}  ${count}  ·  ${c.description}`);
+    console.log(
+      `  ${c.tag.padEnd(column)}${c.relevance.toFixed(2)}  ${count}  ·  ${c.description}`,
+    );
   }
   if (candidates.length > shown.length)
-    console.log(
-      `  … ${candidates.length - shown.length} more — whole index: {"page":"topic"}.`,
-    );
+    console.log(`  … ${candidates.length - shown.length} more — whole index: {"page":"topic"}.`);
   const carried = candidates.filter(c => c.carried).map(c => c.tag);
   if (carried.length > 0) console.log(`  already on this task: ${carried.join(', ')}`);
   console.log('');
@@ -15126,7 +15638,8 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
   const tagNames = tags.map(t => `"${t}"`).join(' or ');
 
   // The second step of a lookup — the entries the reader chose from a tag's titles, in full.
-  if (state.topicIds !== undefined) return showChosenTopicEntries(db, tags, normalizeList(state.topicIds));
+  if (state.topicIds !== undefined)
+    return showChosenTopicEntries(db, tags, normalizeList(state.topicIds));
 
   // The INDEX — what exists, so a reader can choose among topics before reading any of them.
   if (tags.length === 0) {
@@ -15145,10 +15658,10 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
       }
     }
     console.log('');
-    console.log('File context under tag: {"page":"topic","tag":"<tag>","text":"<title>\\n<detail>","rule":"<one line>"}.');
     console.log(
-      'Tag it way tasks are tagged (verbatim match), e.g. "ui" — that is how',
+      'File context under tag: {"page":"topic","tag":"<tag>","text":"<title>\\n<detail>","rule":"<one line>"}.',
     );
+    console.log('Tag it way tasks are tagged (verbatim match), e.g. "ui" — that is how');
     console.log('task carrying tag finds this context.');
     console.log(
       'Reuse tag listed above before coining one; open text with short declarative title line. Rules: {"help":"topic"}.',
@@ -15197,8 +15710,14 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
           '{"help":"topic"} = per-tag index of reusable context.',
         );
       await describeTags(db, state.tagDescriptions ?? {});
-      const merged = await mergeTopicEntries(db, olds.filter(e => e !== undefined), { tags, text: state.text, rule });
-      console.log(`✓ merged into [${shortId(merged.id)}] under ${quotedTags(merged)} — every line and tag of ${mergeIds.join(', ')} kept.`);
+      const merged = await mergeTopicEntries(
+        db,
+        olds.filter(e => e !== undefined),
+        { tags, text: state.text, rule },
+      );
+      console.log(
+        `✓ merged into [${shortId(merged.id)}] under ${quotedTags(merged)} — every line and tag of ${mergeIds.join(', ')} kept.`,
+      );
       console.log(
         `Covers separate subjects now? Split it: {"page":"topic","topicId":"${shortId(merged.id)}","splitInto":[{"tags":[...],"text":"<title>\\n<detail>","rule":"<one line>"},...]}.`,
       );
@@ -15237,11 +15756,15 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
   if (entries.length === 0) {
     console.log(`Step: topic — nothing is filed under ${tagNames}.`);
     console.log('');
-    console.log(`File first entry: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`);
+    console.log(
+      `File first entry: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`,
+    );
     console.log('See what tags do exist: {"page":"topic"}.');
     return 0;
   }
-  console.log(`Step: topic — ${tagNames} (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}), each title and rule:`);
+  console.log(
+    `Step: topic — ${tagNames} (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}), each title and rule:`,
+  );
   const cut: string[] = [];
   for (const entry of entries) {
     const { lines, full } = topicRuleLines(entry);
@@ -15249,16 +15772,16 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     for (const line of lines) console.log(line);
   }
   console.log('');
-  console.log(
-    'Skip entry whose tags show it is about subject you are not working on.',
-  );
+  console.log('Skip entry whose tags show it is about subject you are not working on.');
   if (cut.length > 0)
     console.log(
       `Reasons, examples and detail: {"page":"topic",${tagJson},"topicIds":[${cut
         .map(id => JSON.stringify(id))
         .join(',')}]} — keep only ids you need.`,
     );
-  console.log(`Add another: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`);
+  console.log(
+    `Add another: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`,
+  );
   console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
   return 0;
 }
@@ -15274,10 +15797,20 @@ async function splitTopic(db: Surreal, state: StepState): Promise<number> {
   const help = '{"help":"topic"} = per-tag index of reusable context.';
   const shape = 'Each part: {"tags":[...],"text":"<title>\\n<detail>","rule":"<one line>"}.';
   if (!state.topicId)
-    return promptError(echo, 'no entry named — nothing was split.', 'Add "topicId": "<entry handle>".', help);
+    return promptError(
+      echo,
+      'no entry named — nothing was split.',
+      'Add "topicId": "<entry handle>".',
+      help,
+    );
   const entry = await findTopicEntryById(db, state.topicId);
   if (!entry)
-    return promptError(echo, `no topic entry "${state.topicId}" found.`, 'Read tag back to see its entry ids: {"page":"topic","tag":"<tag>"}.', help);
+    return promptError(
+      echo,
+      `no topic entry "${state.topicId}" found.`,
+      'Read tag back to see its entry ids: {"page":"topic","tag":"<tag>"}.',
+      help,
+    );
   if (parts.length < 2)
     return promptError(echo, 'a split needs two parts or more — nothing was split.', shape, help);
   const known = (await listTopicTags(db)).map(t => t.tag);
@@ -15288,11 +15821,13 @@ async function splitTopic(db: Surreal, state: StepState): Promise<number> {
     const tags: string[] = [];
     for (const tag of part.tags ?? []) {
       const picked = pickRuleTag(tag, known, aliases);
-      if ('refused' in picked) return promptError(echo, `${which}${picked.refused} Nothing was split.`, shape, help);
+      if ('refused' in picked)
+        return promptError(echo, `${which}${picked.refused} Nothing was split.`, shape, help);
       tags.push(picked.tag);
       if (!known.includes(picked.tag)) known.push(picked.tag);
     }
-    if (tags.length === 0) return promptError(echo, `${which}no tag given. Nothing was split.`, shape, help);
+    if (tags.length === 0)
+      return promptError(echo, `${which}no tag given. Nothing was split.`, shape, help);
     const problem = ruleTextProblem(part.text ?? '') ?? ruleLineProblem(part.rule);
     if (problem) return promptError(echo, `${which}${problem} Nothing was split.`, shape, help);
     checked.push({ tags, text: part.text ?? '', rule: part.rule ?? '' });
@@ -15302,8 +15837,12 @@ async function splitTopic(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       echo,
       [
-        loss.lines.length > 0 ? `no part says: ${loss.lines.map(l => JSON.stringify(l)).join(', ')}` : '',
-        loss.tags.length > 0 ? `no part carries tag ${loss.tags.map(t => `"${t}"`).join(', ')}` : '',
+        loss.lines.length > 0
+          ? `no part says: ${loss.lines.map(l => JSON.stringify(l)).join(', ')}`
+          : '',
+        loss.tags.length > 0
+          ? `no part carries tag ${loss.tags.map(t => `"${t}"`).join(', ')}`
+          : '',
       ]
         .filter(Boolean)
         .join('; ') + ' — nothing was split.',
@@ -15311,8 +15850,11 @@ async function splitTopic(db: Surreal, state: StepState): Promise<number> {
       help,
     );
   const written = await splitTopicEntry(db, entry, checked);
-  console.log(`✓ split [${shortId(entry.id)}] into ${written.length} entries, every line and tag kept:`);
-  for (const part of written) console.log(`  [${shortId(part.id)}] ${topicTitle(part)}  · tags: ${part.tags.join(', ')}`);
+  console.log(
+    `✓ split [${shortId(entry.id)}] into ${written.length} entries, every line and tag kept:`,
+  );
+  for (const part of written)
+    console.log(`  [${shortId(part.id)}] ${topicTitle(part)}  · tags: ${part.tags.join(', ')}`);
   return 0;
 }
 
@@ -15354,7 +15896,9 @@ async function showChosenTopicEntries(db: Surreal, tags: string[], ids: string[]
   const entries = found.filter(e => e !== undefined);
   console.log(stepLine(payload));
   console.log('');
-  console.log(`Step: topic — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}, in full:`);
+  console.log(
+    `Step: topic — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}, in full:`,
+  );
   for (const line of entries.flatMap(topicEntryLines)) console.log(line);
   console.log('');
   console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
@@ -15545,7 +16089,9 @@ async function renderWorkPage(
     const open = criteria.map((_, i) => i + 1).filter(n => !verified.has(n));
     console.log(
       `Per-AC progress: ${verified.size}/${criteria.length} with a proof` +
-        (open.length ? ` — still open: ${open.join(', ')}` : ' — all proven, the validator marks them verified') +
+        (open.length
+          ? ` — still open: ${open.join(', ')}`
+          : ' — all proven, the validator marks them verified') +
         ' ({"page":"ac"} to record/void)',
     );
   }
@@ -15855,7 +16401,7 @@ const HELP_TOPICS: Record<string, string> = {
   'mcp':
     'EXTERNAL SERVICES (mail, calendar, docs, trackers — whatever MCP servers accounts connect).\n' +
     'You have no MCP tools: separate agents hold them, each answers in fresh context.\n' +
-    "Not tracker page — own command: guide mcp '{\"ask\":\"<what you need>\"}' (or guide mcp - <<'JSON'\n" +
+    'Not tracker page — own command: guide mcp \'{"ask":"<what you need>"}\' (or guide mcp - <<\'JSON\'\n' +
     'for prose with apostrophes). Ask like to colleague who knows nothing of your task: exact\n' +
     'thing, what to return (ids, links, fields). It reads only request. Answer = result only, or\n' +
     '"FAILED: <reason>" (exit 1).\n' +
@@ -15868,7 +16414,7 @@ const HELP_TOPICS: Record<string, string> = {
     'loop: {"help":"defer"}.\n' +
     'READ-ONLY by default. Change something (send, create, edit) = add "write":true, and only when\n' +
     'task asks for that change. {"list":true} = accounts, services, holds now.\n' +
-    'Request and answer go to your task\'s work log.',
+    "Request and answer go to your task's work log.",
 
   'entry':
     "ROUTER — what bare `step '{}'` reaches, and page every response's STEP line\n" +
@@ -15917,7 +16463,7 @@ const HELP_TOPICS: Record<string, string> = {
     'run before another lands.\n' +
     'MERGE-THEN-SPLIT, by default: AC whose OPEN tasks share its topic but do not fully overlap\n' +
     '(one says "enrichment updates tags", another "enrichment updates embedding") → merge/group\n' +
-    'them first, keeping each task\'s own context and ACs, then split group into grouped,\n' +
+    "them first, keeping each task's own context and ACs, then split group into grouped,\n" +
     'sequenced subtasks. Detail: {"help":"contract-merge"}.\n' +
     "MESSAGE PIN that is NOT head is ANSWERED, not refused: you get its body, head's id and ONE\n" +
     'recording exit — {"page":"triage","message":"<id>","covered_by":"<msg-or-task-id>"} — for\n' +
@@ -15936,7 +16482,7 @@ const HELP_TOPICS: Record<string, string> = {
     'RECEIVED CLAIM, NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   'extract':
-    "Create new task for ONE AC. Fields: \"ask\" (one sentence, user's words), \"verify\"\n" +
+    'Create new task for ONE AC. Fields: "ask" (one sentence, user\'s words), "verify"\n' +
     '(done-when: NAME exact target artifact + evidence — story id/URL/file+command),\n' +
     '"summary" (~10 words). Optional: "type" ("task"|"feedback"), "tags" (["tag-a"]),\n' +
     '"constraints". Then "confirm": true.\n' +
@@ -15980,8 +16526,7 @@ const HELP_TOPICS: Record<string, string> = {
   // is what made "type":"bug" — the obvious word for a defect, and one this tracker's own task
   // bodies use constantly — look composable, costing a full round trip on an otherwise correct
   // payload. The rejection already names the enum; the help is what is read BEFORE the payload.
-  'no-work':
-    'Spelling of {"page":"triage"} that files zero-work claim — see {"help":"triage"}.',
+  'no-work': 'Spelling of {"page":"triage"} that files zero-work claim — see {"help":"triage"}.',
 
   'capture':
     'Create task without triggering message — discovery-grade ask. Same fields as extract\n' +
@@ -15992,7 +16537,7 @@ const HELP_TOPICS: Record<string, string> = {
     'finding = task NOTE: "ask" body or {"page":"enrich"} — never AC.\n' +
     'FOLLOW-UP WORK for task you are on? Add "followUpOf":"<that task id>": new task is\n' +
     'its subtask (root when that task is already done), linked to every message it carries, so\n' +
-    'each message\'s fulfillment board lists it and waits for it. Complete your own task with\n' +
+    "each message's fulfillment board lists it and waits for it. Complete your own task with\n" +
     '"subtreeOwned": false so the follow-up does not hold it up. Leave "followUpOf" off only\n' +
     'for work unrelated to those messages — or park it ({"page":"park"}) when it is finding\n' +
     'for user to approve rather than work to file. In task run, capture without "followUpOf"\n' +
@@ -16041,7 +16586,7 @@ const HELP_TOPICS: Record<string, string> = {
     'When task cannot complete yet: {"help":"complete-gate"}.\n' +
     'Optional "userEffect": "reload: <what user sees after Reload Window>" or "none: <why\n' +
     'nothing user-visible changed>". It is stamped into verification record fulfillment\n' +
-    'board quotes. Project\'s CLAUDE.md / AGENTS.md says when it is required.\n' +
+    "board quotes. Project's CLAUDE.md / AGENTS.md says when it is required.\n" +
     '\n' +
     `WHERE it runs: ${CHECK_CWD_TOKEN} — PROJECT ROOT, not task's app directory. Path or\n` +
     'runner that only resolves inside app fails here for reason that reads like bad\n' +
@@ -16050,7 +16595,7 @@ const HELP_TOPICS: Record<string, string> = {
     'built bundle must name real tree by absolute path.\n' +
     'Slow check? No time cap: check runs until it ends, is judged stuck, or user stops\n' +
     'it. Never narrow check to fit clock — that verifies less than you meant.\n' +
-    `${longCheckWait('guide step - <<\'JSON\'')}\n` +
+    `${longCheckWait("guide step - <<'JSON'")}\n` +
     'Suite too slow to wait on is NOT reason to check less. Or run it YOURSELF,\n' +
     'off clock, keep log, and let check judge log in milliseconds, with\n' +
     "log judge project's CLAUDE.md / AGENTS.md names. That route is only worth anything if\n" +
@@ -16068,11 +16613,11 @@ const HELP_TOPICS: Record<string, string> = {
     'that REFERENCES NOTHING is rejected — "true", "echo done", "# all tests pass",\n' +
     '": verified", "true; true": every branch trivial means nothing was inspected. One branch\n' +
     'that reads file, runs test or greps change is enough.\n' +
-    'Check that ENDS in test runner must let runner\'s summary through, and is refused\n' +
+    "Check that ENDS in test runner must let runner's summary through, and is refused\n" +
     'if it exits 0 without one — that is shape of run that never happened. Some runners\n' +
     "need tty and this check has none, so run tests way project's CLAUDE.md /\n" +
     'AGENTS.md says.\n' +
-    'Check runs at PROJECT ROOT, never in task\'s app directory — path or\n' +
+    "Check runs at PROJECT ROOT, never in task's app directory — path or\n" +
     'runner that only resolves inside app fails for reason that reads like bad path,\n' +
     'so prefix absolute `cd <dir> && ` when check needs one ({"help":"complete"} for\n' +
     'where it runs and budget).',
@@ -16093,7 +16638,7 @@ const HELP_TOPICS: Record<string, string> = {
     "guide step - <<'JSON'\n" +
     '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"<test-cmd> src/foo.test.ts","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"4 passed, 0 failed","reachedFrom":"src/cli.ts:40 export command → runExport() in src/foo.ts"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2,"reachedFrom":"README.md:30 links docs/cli.md, where readers look up --x"}]}\n' +
     'JSON\n' +
-    'WHAT COUNTS AS VERIFIED CRITERION. ACs are task\'s CONTRACT, not context, and none\n' +
+    "WHAT COUNTS AS VERIFIED CRITERION. ACs are task's CONTRACT, not context, and none\n" +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
     'record what you actually ran/read and what it showed —\n' +
     '"acChecks": [{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>"}],\n' +
@@ -16109,7 +16654,8 @@ const HELP_TOPICS: Record<string, string> = {
     '(look, wording, audit) — validator judges it or asks user. File you wrote is never\n' +
     'proof; green test may encode the bug; story with no assertions shows presence only.\n' +
     'Validator verdict holds to same rule: reads only as exception 2, 4 or 5, own\n' +
-    'judgement ("judged") only where no command can exist.\n' +    'REACHED, NOT STRANDED: every entry also says where the user meets the delivered\n' +
+    'judgement ("judged") only where no command can exist.\n' +
+    'REACHED, NOT STRANDED: every entry also says where the user meets the delivered\n' +
     'thing — "reachedFrom": something openable (path, URL, `command`, page) → how it gets\n' +
     'to the new work. Code: entry point the product runs → call path. Doc: where readers\n' +
     'find it. Finding or decision: where it is recorded and applied. Work only its own\n' +
@@ -16143,7 +16689,7 @@ const HELP_TOPICS: Record<string, string> = {
     'work it does NOT perform. Re-send with "subtreeOwned": false. It lifts only parent\n' +
     'gate: you still verify EVERY criterion yourself, "acCoverage" is refused (nothing\n' +
     'unfinished can carry verification), and stamp records declaration plus\n' +
-    'subtasks left open. If any criterion is really subtask\'s outcome, this is\n' +
+    "subtasks left open. If any criterion is really subtask's outcome, this is\n" +
     'UMBRELLA — finish subtasks instead.\n' +
     'If new ACs/context landed on this task WHILE it was in-progress ("PENDING REVIEW"\n' +
     'banner), re-read it — {"page":"work"} or {"page":"start"} — then add\n' +
@@ -16253,7 +16799,7 @@ const HELP_TOPICS: Record<string, string> = {
     '\n' +
     'PARK ONLY WHAT IS ACTUALLY THEIRS. Before parking, check whether codebase or\n' +
     'tracker already answers it — read components, tests, docs and task bodies that\n' +
-    'touch it. Park genuine PREFERENCE, or decision about user\'s own machine,\n' +
+    "touch it. Park genuine PREFERENCE, or decision about user's own machine,\n" +
     'product or priorities. Do NOT park what recorded evidence or code already\n' +
     'determines: that costs interruption and freezes task for nothing.\n' +
     '\n' +
@@ -16303,7 +16849,7 @@ const HELP_TOPICS: Record<string, string> = {
     'marker and label "settled on evidence (NOT user\'s words)", and it leaves\n' +
     'answer empty — so it can never be replayed as something user said, and their real\n' +
     'answer still overrides it in place later. Question is never deleted; it stays\n' +
-    'readable on its task. NEVER settle genuine PREFERENCE, or call about user\'s\n' +
+    "readable on its task. NEVER settle genuine PREFERENCE, or call about user's\n" +
     'own machine, product or priorities — those stay parked for them however convenient\n' +
     'settling would be.',
 
@@ -16322,7 +16868,7 @@ const HELP_TOPICS: Record<string, string> = {
     '{"page":"question","task":"<id>","question":"<qid>","acknowledge":true} — it leaves\n' +
     'Progress answered list WITHOUT being deleted, and\n' +
     '{"page":"question","acknowledge":true} (no task) reads acknowledged ones back.\n' +
-    'This is USER\'s gesture, not yours, and it is REFUSED on question that is still\n' +
+    "This is USER's gesture, not yours, and it is REFUSED on question that is still\n" +
     'open: open one leaves board by being answered or settled, never by being\n' +
     'acknowledged.',
 
@@ -16349,9 +16895,9 @@ const HELP_TOPICS: Record<string, string> = {
     'asked>", optional "answer": "<your answer>" (address it right away — preferred) and optional\n' +
     '"task": "<short-id>" for context. Answer later with "noteId": "<id>" and "answer": "...".\n' +
     '"noteId" alone prints an answered note in full; re-sending "answer" replaces a wrong one.\n' +
-    'One ask, one note: task already holding note on user\'s board refuses new one (lists it);\n' +
+    "One ask, one note: task already holding note on user's board refuses new one (lists it);\n" +
     'same ask reworded = answer existing one. Genuinely different ask: add "confirm": true.\n' +
-    'THIS IS THE ROUTE FOR A REPLY THAT HAS TO REACH THEM: an answered note sits on the user\'s\n' +
+    "THIS IS THE ROUTE FOR A REPLY THAT HAS TO REACH THEM: an answered note sits on the user's\n" +
     'Answers tab until they acknowledge it. A reply written to dx_notes through {"page":"enrich"}\n' +
     'is context for agents — the user never opens it, so an answer left there never arrives.\n' +
     "Never blocks, never gates any task's completion — every answered note is simply listed ONCE\n" +
@@ -16412,13 +16958,13 @@ const HELP_TOPICS: Record<string, string> = {
     'finding = task NOTE: "ask" body or {"page":"enrich"} — never AC.\n' +
     'It is NOT standalone filing: new task is CHILD, and its parent cannot complete\n' +
     'while it is unfinished. Use extend only for work parent genuinely owns. Follow-up work\n' +
-    'user\'s request still needs, but that must not hold up parent, goes to\n' +
+    "user's request still needs, but that must not hold up parent, goes to\n" +
     '{"page":"capture"} with "followUpOf":"<this task id>" — subtask linked to this task\'s\n' +
     'messages, which this task completes past with "subtreeOwned": false. Finding unrelated\n' +
     'to those messages goes to {"page":"park"}, or {"page":"capture"} without "followUpOf"\n' +
     '(filed as finding of this task).\n' +
     'FINDING made while working parent (gap, bug it owns) → add "finding": true: child is\n' +
-    'marked finding, served before parent\'s other subtasks, then parent, then other work.\n' +
+    "marked finding, served before parent's other subtasks, then parent, then other work.\n" +
     'FINDINGS OF ONE PASS GO IN ONE BASH COMMAND: finish pass first, then chain one\n' +
     '`guide step -` extend per finding in that command. First extend stops your run —\n' +
     'finding left for later call costs whole restart of parent.\n' +
@@ -16523,7 +17069,7 @@ const HELP_TOPICS: Record<string, string> = {
     'No task ids, page names, file paths or jargon as only context.\n' +
     '"summary" ~10 plain words; "verify" says what answer unblocks work.\n' +
     'ANSWERS (settled questions, evidence, results, final report): same plain words, readable\n' +
-    'markdown — what found or done, where to see it. Reply to USER has QUESTION\'s reader: someone\n' +
+    "markdown — what found or done, where to see it. Reply to USER has QUESTION's reader: someone\n" +
     'who never saw task understands it. Name what changed in plain words and where to see it.\n' +
     'No task ids, page names, internal feature terms ("index entry", "backfilled", "the brief")\n' +
     'or commit hashes as only context — id or hash may follow plain sentence, never replace it.\n' +
@@ -16587,7 +17133,7 @@ const HELP_TOPICS: Record<string, string> = {
     'Wrong WORDING rather than wrong ruling? That is {"page":"correct-note"}.',
 
   'delete-note':
-    'REMOVE one note from task for good — board\'s remove control on context entry.\n' +
+    "REMOVE one note from task for good — board's remove control on context entry.\n" +
     '  "task": "<short-id>", "note": "<the [dx……] id printed beside note>", "confirm": true\n' +
     'Without "confirm" it prints note and removes nothing. Note that another note is\n' +
     'retired into is refused: deleting it would leave that marker naming nothing — clear\n' +
@@ -16722,12 +17268,12 @@ const HELP_TOPICS: Record<string, string> = {
     'turn abandoned when your task completes or stops.',
 
   'park':
-    'File something you found that is NOT your task\'s work — bug, failing test, uncommitted\n' +
+    "File something you found that is NOT your task's work — bug, failing test, uncommitted\n" +
     'leftovers, improvement — as Claude message, instead of fixing it inside wrong task\n' +
     'or dropping it. "text": "<what you found, where, how to see it>", "kind": "bug" |\n' +
     '"failing-test" | "leftover" | "improvement" | "other", "task": "<your task id>". It waits for\n' +
     'user to approve it before triage turns it into task, unless user turned autoaccept\n' +
-    'on. Then carry on with your own task. User\'s capture policy, when set, is printed with it.\n' +
+    "on. Then carry on with your own task. User's capture policy, when set, is printed with it.\n" +
     'Send it without "text" to read policy first.\n' +
     'YOU, THE WORKER, CALL IT. Copy this — first policy, then finding:\n' +
     'guide step \'{"page":"park","task":"<id>","kind":"bug"}\'\n' +
@@ -16747,13 +17293,13 @@ const HELP_TOPICS: Record<string, string> = {
     '"policy": "<which findings to keep or discard>" ("" clears it). Not agent\'s page.',
 
   'inbox':
-    'USER\'s side of untriaged messages (theirs and parked findings). Bare, it lists them with\n' +
+    "USER's side of untriaged messages (theirs and parked findings). Bare, it lists them with\n" +
     'where each stands: waiting (editable), being triaged, or taken over. Writes come only from\n' +
     'user\'s dashboard: "edit": "<msg id>" + "text" rewrites one (taken off triage run holding\n' +
     'it, then queued again), "takeover": "<msg id>" takes it from triage and holds it out of\n' +
     'queue, "release": "<msg id>" sends it back, "delete": "<msg id>" removes it for good —\n' +
     'first call is preview that writes nothing, "confirm": true deletes (taken off triage run too).\n' +
-    'Not agent\'s page.',
+    "Not agent's page.",
 
   'progress':
     'Log real work-done DURING task, for handoff — never plan or claim. "task":\n' +
@@ -16799,7 +17345,7 @@ const HELP_TOPICS: Record<string, string> = {
     'AN AC THAT ORDERS WORK — a wait, a {"page":"depends"} edge — must read the state of\n' +
     'every task it names FIRST: a wait on an already-finished task is no wait at all. The\n' +
     'page writes it and flags it, but it holds nothing until that task is reopened\n' +
-    '(blockedness comes from the blocker\'s CURRENT state). So word the criterion over OPEN\n' +
+    "(blockedness comes from the blocker's CURRENT state). So word the criterion over OPEN\n" +
     'blockers only, or name the already-done ones as satisfied up front.\n' +
     'NEW ONES GET DISCOVERED WHILE WORK HAPPENS, and that is expected, not failure of\n' +
     'filing — code shows edge case, second caller, another surface same fix has to\n' +
@@ -16862,8 +17408,8 @@ const HELP_TOPICS: Record<string, string> = {
     '  "tags": ["<a>","<b>"]      read several at once — every entry under ANY of them, once\n' +
     '  "tag"/"tags" + "topicIds": ["<id>"]   load entries you chose, in full and verbatim\n' +
     '  "tag" + "text" + "rule"    file entry under that tag; "rule" = ONE line, required — same text under second\n' +
-    '                             tag adds that tag to one entry, it is never copied\n' +    '                             optional: "tagDescriptions": {"<tag>":"<one line>"}\n' +
-
+    '                             tag adds that tag to one entry, it is never copied\n' +
+    '                             optional: "tagDescriptions": {"<tag>":"<one line>"}\n' +
     '  "topicId": "<id>", "clear": true, "confirm": true      remove one entry\n' +
     '  filing + "mergeWith": ["<id>"]   new rule + named entries become ONE entry: every old line,\n' +
     '                             rule and tag kept (missing ones appended verbatim), oldest id kept\n' +
@@ -16879,7 +17425,7 @@ const HELP_TOPICS: Record<string, string> = {
     '                             replaces them; only tags index carries)\n' +
     'SEARCH IT AT FOUR MOMENTS — before starting task, after reviewing it, when you extend its\n' +
     'context, and when its tags change. Ranking is HINT for ordering: judge topic way\n' +
-    'you judge skill by its description, and read tag\'s titles before you set it.\n' +
+    "you judge skill by its description, and read tag's titles before you set it.\n" +
     'Writing APPENDS — second entry under tag never overwrites first, and re-sending\n' +
     'identical text writes nothing twice. Text comes back exactly as authored, never clamped.\n' +
     'ONE SUBJECT TAG PER ENTRY by default. Second tag only when rule governs two subjects\n' +
@@ -16887,7 +17433,7 @@ const HELP_TOPICS: Record<string, string> = {
     'by side ("ui"+"ux", "vcs"+"version-control", "test"+"tdd"): one subject, one tag. Every title and entry is shown with\n' +
     'ALL its tags: skip one found through tag whose other tags say it is not your subject.\n' +
     'Tag it way TASKS are tagged and spell it identically (e.g. "ui"):\n' +
-    'tag is stored verbatim so it matches task\'s own tags.\n' +
+    "tag is stored verbatim so it matches task's own tags.\n" +
     'PICK TAG: REUSE one index already carries ({"page":"topic"}) before coining one.\n' +
     'new tag is lowercase-hyphenated, one subject, broad enough to gather more rules ("test",\n' +
     'not "blackbox-test-for-login"), flat — no "/"; rule for one area carries area tag too.\nNever vague ' +
@@ -16913,7 +17459,7 @@ const HELP_TOPICS: Record<string, string> = {
     'Set is fixed in code; nobody coins new one.\n' +
     `LANE TAGS (${LANE_TAGS.map(t => `"${t}"`).join(', ')}) limit entry to workers of one lane:\n` +
     'alone, every worker of that lane is briefed with it; beside subject tag, only that\n' +
-    'lane\'s workers on tasks carrying subject. No lane tag = any lane. Fixed in code too.\n' +
+    "lane's workers on tasks carrying subject. No lane tag = any lane. Fixed in code too.\n" +
     `MOMENT TAGS (${MOMENT_TAGS.map(t => `"${t}"`).join(', ')}) limit entry to one point of task run:\n` +
     'alone, every task reads it at that moment — no "all-work" beside it. Fixed in code too.',
 
@@ -16983,8 +17529,8 @@ const HELP_TOPICS: Record<string, string> = {
     '  "search": "<words>"                      skills whose name or description holds the words\n' +
     '  "all": true                              every skill, full description\n' +
     '  "untagged": true                         tagging task only: rules + skills to tag\n' +
-    '  "tagged": {"<skill>":{"tags":[..]}}, "meanings": {"<tag>":"<meaning>"}   tagging task\'s write\n' +    '  ("tagDescriptions" = same as "meanings"; optional)\n' +
-
+    '  "tagged": {"<skill>":{"tags":[..]}}, "meanings": {"<tag>":"<meaning>"}   tagging task\'s write\n' +
+    '  ("tagDescriptions" = same as "meanings"; optional)\n' +
     'Each hit: name, tags, description, SKILL.md path. Load it: Skill tool with the name; no\n' +
     'Skill tool = Read SKILL.md. "catalog"/"fileTagTask" are the host\'s.',
 
@@ -17036,14 +17582,14 @@ const HELP_TOPICS: Record<string, string> = {
     '"parent" is not root either — it re-prompts. Cycle detection prevents descendant-as-parent.',
 
   'move-folder':
-    'Move task, or message, into ANOTHER folder\'s tracker — and everything linked to it with it.\n' +
+    "Move task, or message, into ANOTHER folder's tracker — and everything linked to it with it.\n" +
     'guide step \'{"page":"move-folder","task":"<id>","folder":"/abs/path/to/other/folder"}\'\n' +
     'guide step \'{"page":"move-folder","message":"<id>","folder":"/abs/path/to/other/folder"}\'\n' +
     'Task takes its subtree, messages it was filed from and its notes; message takes every\n' +
     'task filed from it. Repeated until nothing new joins. Attachments go with their message;\n' +
     'linked context entries are copied. Ids stay same. Without "confirm":true it lists what\n' +
     'would move and writes nothing. Refused while worker holds any task in move, or (for\n' +
-    'agent) while triage run reads any message in it; user\'s move takes message off that run.',
+    "agent) while triage run reads any message in it; user's move takes message off that run.",
 
   'next':
     'Read-only: ONE task router would serve next, or none-line saying how many rows are\n' +
@@ -17089,7 +17635,7 @@ const HELP_TOPICS: Record<string, string> = {
     'and page prints full chain back. Cycles are refused: two tasks can never wait on each\n' +
     'other. Completing blocker lifts wait automatically; "clear": true lifts it by hand,\n' +
     'either for ids in "on" or for every wait when "on" is omitted.\n' +
-    'Wait on task\'s OWN subtask is refused: parent already waits for every subtask.\n' +
+    "Wait on task's OWN subtask is refused: parent already waits for every subtask.\n" +
     'READ it with task ALONE: {"page":"depends","task":"<short-id>"} prints current chain\n' +
     '(and says `waits on nothing` when there is none) and writes nothing — no mutation needed to\n' +
     'find out what row is waiting on.',
@@ -17228,7 +17774,7 @@ const HELP_TOPICS: Record<string, string> = {
     'MERGE-THEN-SPLIT: when several OPEN tasks share topic but do not fully overlap (e.g.\n' +
     'one says "enrichment should update tags", another says "enrichment should update\n' +
     'embedding"), do not leave them as separate siblings and do not force one into\n' +
-    'other. First merge/group them under shared topic — preserving each task\'s own\n' +
+    "other. First merge/group them under shared topic — preserving each task's own\n" +
     'extra context (dx_notes, ACs) rather than dropping parts that do not overlap —\n' +
     'then split that merged group into properly grouped and sequenced subtasks, one AC\n' +
     'each. This is default move for overlapping-but-not-identical asks, not special\n' +
@@ -17416,15 +17962,43 @@ function runHelp(state: StepState): number {
       ['note', 'Record something USER asked Claude (inverse of question)'],
       ['show', 'Read-only: one task by id — body, ACs, and every note in append order'],
       ['progress', 'Log real work-done, for handoff'],
-      ['handoff', 'Context too large: log your last steps, end this session, continue in fresh one'],
-      ['moment', 'Read-only: user rules for task start, progress log, task end (their pages print them)'],
-      ['lane-rules', 'Read-only: rules every run of one lane reads alike (harness puts them in its system prompt)'],
+      [
+        'handoff',
+        'Context too large: log your last steps, end this session, continue in fresh one',
+      ],
+      [
+        'moment',
+        'Read-only: user rules for task start, progress log, task end (their pages print them)',
+      ],
+      [
+        'lane-rules',
+        'Read-only: rules every run of one lane reads alike (harness puts them in its system prompt)',
+      ],
       ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
-      ['recipe', 'Read, revise, pin or revert one check operation (how/where checks run); writes pass a trial first'],
-      ['learn', 'Record NEW check operation from a finding (e.g. check failed for tool reason); passes a trial first'],
-      ['parallel', 'Parallel lanes: read on/off, repair after broken hand-back, record impossible-verdict, edit isolation recipe'],
-      ['ingest', 'Pasted docs link or note → trialled recipe proposals; user approves before any is applied'],
-      ['research', 'Spawn research run beside your task (only context you hand it), read its answer'],
+      [
+        'recipe',
+        'Read, revise, pin or revert one check operation (how/where checks run); writes pass a trial first',
+      ],
+      [
+        'guides',
+        'Read-only: every validation guide (how to exercise each product) + how to keep set',
+      ],
+      [
+        'learn',
+        'Record NEW check operation from a finding (e.g. check failed for tool reason); passes a trial first',
+      ],
+      [
+        'parallel',
+        'Parallel lanes: read on/off, repair after broken hand-back, record impossible-verdict, edit isolation recipe',
+      ],
+      [
+        'ingest',
+        'Pasted docs link or note → trialled recipe proposals; user approves before any is applied',
+      ],
+      [
+        'research',
+        'Spawn research run beside your task (only context you hand it), read its answer',
+      ],
       ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
       ['context', 'Read shared context table (find finding by its words)'],
@@ -17442,10 +18016,7 @@ function runHelp(state: StepState): number {
         'retract-answer',
         'Mark WRONG recorded answer retracted, into what replaces it (their words stay readable)',
       ],
-      [
-        'link-context',
-        'Cite EXISTING shared-context row from task (stops its orphan countdown)',
-      ],
+      ['link-context', 'Cite EXISTING shared-context row from task (stops its orphan countdown)'],
       [
         'questions',
         'Read-only: every open question tracker-wide; resolve question id to its owning task',
@@ -17473,7 +18044,10 @@ function runHelp(state: StepState): number {
       ['criteria', 'Acceptance criteria as spec: written first, appended when discovered'],
       ['contract', 'Task management rules'],
       ['session-status', 'Read-only: is it safe to end session?'],
-      ['mcp', "External services via MCP agents: guide mcp '{\"ask\":\"...\",\"service\":\"...\"}' (not step page)"],
+      [
+        'mcp',
+        'External services via MCP agents: guide mcp \'{"ask":"...","service":"..."}\' (not step page)',
+      ],
     ];
     const nameColumn = Math.max(...pages.map(([name]) => name.length)) + 2;
     for (const [name, desc] of pages) {
@@ -17513,7 +18087,8 @@ async function renderTagFreq(db: Surreal, withDescriptions = false): Promise<str
   const freqs = await tagFrequencies(db);
   const filtered = [...freqs.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   if (filtered.length === 0) return '';
-  if (!withDescriptions) return `Tags (by usage): ${filtered.map(([t, n]) => `${t}(${n})`).join(', ')}`;
+  if (!withDescriptions)
+    return `Tags (by usage): ${filtered.map(([t, n]) => `${t}(${n})`).join(', ')}`;
   // One per line with its meaning: a bare name let two taggers read one tag as two subjects.
   const described = await listTagDescriptions(db);
   return [
@@ -17591,19 +18166,45 @@ async function runTagAlias(db: Surreal, state: StepState): Promise<number> {
   const help = '{"help":"tag-alias"} = read or edit tag aliases.';
   const name = state.tag?.trim();
   if (!name)
-    return promptError({ page: 'tag-alias' }, 'no tag given.', 'Add "tag": "<existing tag>".', help);
+    return promptError(
+      { page: 'tag-alias' },
+      'no tag given.',
+      'Add "tag": "<existing tag>".',
+      help,
+    );
   const add = (state.add ?? []).map(a => a.trim()).filter(a => a !== '');
   const remove = (state.remove ?? []).map(a => a.trim()).filter(a => a !== '');
-  const echo = { page: 'tag-alias', tag: name, ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}) };
+  const echo = {
+    page: 'tag-alias',
+    tag: name,
+    ...(add.length ? { add } : {}),
+    ...(remove.length ? { remove } : {}),
+  };
   if (add.length === 0 && remove.length === 0) {
     const aliases = await aliasesOf(db, name);
-    if (aliases === undefined) return promptError(echo, `no tag "${name}".`, 'Send a tag a task or rule already carries.', help);
+    if (aliases === undefined)
+      return promptError(
+        echo,
+        `no tag "${name}".`,
+        'Send a tag a task or rule already carries.',
+        help,
+      );
     console.log(stepLine(echo));
-    console.log(aliases.length ? `"${name}" aliases: ${aliases.map(a => `"${a}"`).join(', ')}.` : `"${name}" has no aliases.`);
+    console.log(
+      aliases.length
+        ? `"${name}" aliases: ${aliases.map(a => `"${a}"`).join(', ')}.`
+        : `"${name}" has no aliases.`,
+    );
     return 0;
   }
   const edited = await editTagAliases(db, name, add, remove);
-  if ('refused' in edited) return promptError(echo, `${edited.refused} Nothing was written.`, 'Fix the word and resend.', help);
+  if ('refused' in edited)
+    return promptError(
+      echo,
+      `${edited.refused} Nothing was written.`,
+      'Fix the word and resend.',
+      help,
+    );
   console.log(stepLine(echo));
   console.log(
     edited.aliases.length
@@ -17619,10 +18220,21 @@ async function runRenameTag(db: Surreal, state: StepState): Promise<number> {
   const from = state.from?.trim();
   const to = state.to?.trim();
   if (!from || !to)
-    return promptError({ page: 'rename-tag' }, 'no tag given.', 'Add "from": "<existing tag>", "to": "<new name>".', help);
+    return promptError(
+      { page: 'rename-tag' },
+      'no tag given.',
+      'Add "from": "<existing tag>", "to": "<new name>".',
+      help,
+    );
   const echo = { page: 'rename-tag', from, to };
   const renamed = await renameTag(db, from, to);
-  if ('refused' in renamed) return promptError(echo, `${renamed.refused} Nothing was written.`, 'Fix the name and resend.', help);
+  if ('refused' in renamed)
+    return promptError(
+      echo,
+      `${renamed.refused} Nothing was written.`,
+      'Fix the name and resend.',
+      help,
+    );
   console.log(stepLine(echo));
   console.log(
     `✓ ${renamed.merged ? `merged "${from}" into "${to}"` : `renamed "${from}" to "${to}"`}; ` +
@@ -18152,7 +18764,9 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'defer': runDefer,
   'recipe': (db: Surreal, st: StepState) => runRecipePage(db, stepProjectRoot(), st),
   'learn': (db: Surreal, st: StepState) => runLearnPage(db, stepProjectRoot(), st),
-  'parallel': (_db: Surreal, st: StepState) => Promise.resolve(runParallelPage(stepProjectRoot(), st as ParallelPageInput)),
+  'guides': (db: Surreal) => runGuidesPage(db, stepProjectRoot()),
+  'parallel': (_db: Surreal, st: StepState) =>
+    Promise.resolve(runParallelPage(stepProjectRoot(), st as ParallelPageInput)),
   'ingest': (db: Surreal, st: StepState) => runIngestPage(db, stepProjectRoot(), st),
   'research': runResearch,
   'ac': runAc,
@@ -18308,7 +18922,11 @@ export async function judgeSlowChecks(db: Surreal): Promise<void> {
           deferred_on: undefined,
           deferred_reason: undefined,
         });
-        await appendWorkLog(db, id, `[${new Date().toISOString()}] [slow check] passed in pinned snapshot: ${p.job.cmd}`);
+        await appendWorkLog(
+          db,
+          id,
+          `[${new Date().toISOString()}] [slow check] passed in pinned snapshot: ${p.job.cmd}`,
+        );
         currentRawStep = p.job.payload;
         await runStep(db, p.job.payload);
         continue;

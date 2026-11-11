@@ -8,8 +8,8 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask, recordAcGaps } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
 import { MACHINE, reviseRecipe } from './recipes/store.ts';
+import { runStep } from './step.ts';
 
 /**
  * `reject` — the VALIDATE lane's send-back verdict, and the inverse of `complete`.
@@ -72,7 +72,19 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
+    await reviseRecipe(db, {
+      op: 'guide:lane',
+      scope: MACHINE,
+      body: {
+        paths: ['src'],
+        carveOut: false,
+        steps:
+          'Start: fresh temp project. Drive: run the lane like the user does, from the command palette. Outcome: one change lands, board shows it. Pass: exactly one change. Fail: none or many. Traps: stale daemon. Fallback: walk stories through code, check edge tests.',
+      },
+      expect: 0,
+      reason: 'test guide',
+      source: 'user',
+    });
   });
 
   afterEach(async () => {
@@ -240,7 +252,9 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
       page: 'complete',
       task: sid,
       evidence,
-      request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
+      request: 'the user asked for this change; ran the product and saw it do exactly that',
+      guides: ['lane'],
+      files: [],
       check: 'node -e "process.exit(0)"',
       // One distinct observation per criterion: the completion gate refuses a result text reused
       // across two of them (bulk attestation), which is exactly what it is there for.
@@ -248,7 +262,9 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
         ac: i + 1,
         checked: `node -e "process.exit(0)" # ${criterion}`,
         result: `exit 0 — ${criterion} holds, checked on its own`,
-        reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run',
+        reachedFrom: 'src/extension/index.ts activate → code under test',
+        accepted: 'ran it from the product entry point and saw it work',
+        acceptedBy: 'run',
       })),
     });
 

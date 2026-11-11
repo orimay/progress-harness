@@ -9,8 +9,8 @@ import { createMemDb } from './db/engine.ts';
 import { appendMessageToTask, insertMessage, markMessageProcessed } from './db/messages.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
 import { MACHINE, reviseRecipe } from './recipes/store.ts';
+import { runStep } from './step.ts';
 
 /**
  * A message is fulfilled by the machine the moment the LAST task it spawned is completed —
@@ -33,9 +33,21 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 const complete = (task: string) => ({
   page: 'complete',
   task,
-  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'done',
+  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  guides: ['lane'],
+  files: [],
+  evidence: 'done',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
+  acChecks: [
+    {
+      ac: 1,
+      checked: 'node -e "process.exit(0)"',
+      result: 'exit 0, nothing printed',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+      accepted: 'ran it from the product entry point and saw it work',
+      acceptedBy: 'run',
+    },
+  ],
 });
 
 describe('completing the last task of a message', () => {
@@ -54,7 +66,19 @@ describe('completing the last task of a message', () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
+    await reviseRecipe(db, {
+      op: 'guide:lane',
+      scope: MACHINE,
+      body: {
+        paths: ['src'],
+        carveOut: false,
+        steps:
+          'Start: fresh temp project. Drive: run the lane like the user does, from the command palette. Outcome: one change lands, board shows it. Pass: exactly one change. Fail: none or many. Traps: stale daemon. Fallback: walk stories through code, check edge tests.',
+      },
+      expect: 0,
+      reason: 'test guide',
+      source: 'user',
+    });
     msg = await insertMessage(db, 'build feature X');
     await markMessageProcessed(db, msg.id);
     const mk = async (title: string) => {

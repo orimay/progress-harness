@@ -8,8 +8,8 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
 import { MACHINE, reviseRecipe } from './recipes/store.ts';
+import { runStep } from './step.ts';
 
 /**
  * A VALIDATOR'S VERDICT. Measured 2026-10-03 (msg 6iav0l36): 4 of 5 validator completions were
@@ -22,7 +22,8 @@ const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-validator-verdict-root-'));
 const harness = readFileSync(join(import.meta.dirname, '..', 'extension', 'harness.ts'), 'utf8');
 /** The completion template the validate brief hands its worker, exactly as written there. */
-const BRIEF_SHAPE = /'  (\{"page":"complete","task":"<id>","evidence":[^']*\})'/.exec(harness)?.[1] ?? '';
+const BRIEF_SHAPE =
+  /'  (\{"page":"complete","task":"<id>","evidence":[^']*\})'/.exec(harness)?.[1] ?? '';
 
 async function readTask(db: Surreal, task: TaskRecord): Promise<TaskRecord> {
   const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
@@ -45,9 +46,20 @@ const complete = (sid: string, evidence: string, result = 'exit 0, 12 passed'): 
   page: 'complete',
   task: sid,
   evidence,
-  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
+  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  guides: ['lane'],
+  files: [],
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result, reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
+  acChecks: [
+    {
+      ac: 1,
+      checked: 'node -e "process.exit(0)"',
+      result,
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+      accepted: 'ran it from the product entry point and saw it work',
+      acceptedBy: 'run',
+    },
+  ],
 });
 
 /** A task its worker has completed: it sits in `validating`, waiting on the validator's verdict. */
@@ -71,7 +83,19 @@ describe("a validator's verdict", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
+    await reviseRecipe(db, {
+      op: 'guide:lane',
+      scope: MACHINE,
+      body: {
+        paths: ['src'],
+        carveOut: false,
+        steps:
+          'Start: fresh temp project. Drive: run the lane like the user does, from the command palette. Outcome: one change lands, board shows it. Pass: exactly one change. Fail: none or many. Traps: stale daemon. Fallback: walk stories through code, check edge tests.',
+      },
+      expect: 0,
+      reason: 'test guide',
+      source: 'user',
+    });
   });
 
   afterEach(async () => {
@@ -89,10 +113,16 @@ describe("a validator's verdict", () => {
       .replace('<cmd>', 'node -e \\"process.exit(0)\\"')
       .replace('<cmd run / file+lines read>', 'node -e \\"process.exit(0)\\"')
       .replace('<what it showed>', 'exit 0, nothing printed')
-      .replace('<asked → what delivery does for it>', 'the user asked for this change; ran the product and saw it do exactly that')
+      .replace(
+        '<asked → what delivery does for it>',
+        'the user asked for this change; ran the product and saw it do exactly that',
+      )
       .replace('<did from user seat → saw>', 'ran it from the product entry point and saw it work')
-      .replace('<openable start → path to the new work>', 'src/extension/index.ts activate → code under test')
-      .replace('<use case>', 'lane');
+      .replace(
+        '<openable start → path to the new work>',
+        'src/extension/index.ts activate → code under test',
+      )
+      .replace('<product>', 'lane');
     const verdict = await step(db, JSON.parse(filled));
     expect(verdict.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
@@ -105,7 +135,9 @@ describe("a validator's verdict", () => {
       complete(sid, 'one test failed once, could not reproduce — a flake', 'exit 0 on re-run'),
     );
     expect(verdict.code).not.toBe(0);
-    expect(verdict.out.join('\n')).toContain('calls a failure a flake, and no reason for that is recorded');
+    expect(verdict.out.join('\n')).toContain(
+      'calls a failure a flake, and no reason for that is recorded',
+    );
     expect((await readTask(db, task)).state).toBe('validating');
   });
 
@@ -160,15 +192,33 @@ describe("a validator's verdict", () => {
         page: 'ac',
         task: sid,
         acChecks: [
-          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run', exception: 1 },
-          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing builds', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
+          {
+            ac: 1,
+            checked: 'grep first src/a.ts',
+            result: 'one hit on line 3',
+            reachedFrom: 'src/extension/index.ts activate → code under test',
+            accepted: 'ran it from the product entry point and saw it work',
+            acceptedBy: 'run',
+            exception: 1,
+          },
+          {
+            ac: 2,
+            checked: 'node -e "process.exit(0)"',
+            result: 'exit 0, second thing builds',
+            reachedFrom: 'src/extension/index.ts activate → code under test',
+            accepted: 'ran it from the product entry point and saw it work',
+            acceptedBy: 'run',
+          },
         ],
       });
       expect(recorded.code).toBe(0);
       const built = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'built both',
+        request: 'the user asked for this change; ran the product and saw it do exactly that',
+        guides: ['lane'],
+        files: [],
+        evidence: 'built both',
         check: 'node -e "process.exit(0)"',
       });
       expect(built.code).toBe(0);
@@ -181,7 +231,10 @@ describe("a validator's verdict", () => {
       const verdict = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran the check',
+        request: 'the user asked for this change; ran the product and saw it do exactly that',
+        guides: ['lane'],
+        files: [],
+        evidence: 're-ran the check',
         check: 'node -e "process.exit(0)"',
       });
       expect(verdict.code).not.toBe(0);
@@ -194,11 +247,28 @@ describe("a validator's verdict", () => {
       const verdict = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 're-ran both checks',
+        request: 'the user asked for this change; ran the product and saw it do exactly that',
+        guides: ['lane'],
+        files: [],
+        evidence: 're-ran both checks',
         check: 'node -e "process.exit(0)"',
         acChecks: [
-          { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, first thing runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
-          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
+          {
+            ac: 1,
+            checked: 'node -e "process.exit(0)"',
+            result: 'exit 0, first thing runs',
+            reachedFrom: 'src/extension/index.ts activate → code under test',
+            accepted: 'ran it from the product entry point and saw it work',
+            acceptedBy: 'run',
+          },
+          {
+            ac: 2,
+            checked: 'node -e "process.exit(0)"',
+            result: 'exit 0, second thing runs',
+            reachedFrom: 'src/extension/index.ts activate → code under test',
+            accepted: 'ran it from the product entry point and saw it work',
+            acceptedBy: 'run',
+          },
         ],
       });
       expect(verdict.code).toBe(0);
@@ -218,7 +288,10 @@ describe("a validator's verdict", () => {
       const again = await step(db, {
         page: 'complete',
         task: sid,
-        request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'built both again',
+        request: 'the user asked for this change; ran the product and saw it do exactly that',
+        guides: ['lane'],
+        files: [],
+        evidence: 'built both again',
         check: 'node -e "process.exit(0)"',
       });
       expect(again.code).not.toBe(0);

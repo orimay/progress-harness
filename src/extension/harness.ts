@@ -1,11 +1,18 @@
 import type { Channel } from '../engine/messages.ts';
-import type { EffortLevel, LaneRole, Profile, SpawnRecord, WorkerRole } from '../shared/protocol.ts';
+import type {
+  EffortLevel,
+  LaneRole,
+  Profile,
+  SpawnRecord,
+  WorkerRole,
+} from '../shared/protocol.ts';
+import type { SessionLimit } from './session-limit.ts';
+import type { AdoptedClaim } from './worker-registry.ts';
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
-import { BE_BRIEF_RULE } from './be-brief.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
-import { parallelBlocks } from '../engine/parallel-brief.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
-import { type HubAccount, servicesLine } from './mcp-hub.ts';
+import { parallelBlocks } from '../engine/parallel-brief.ts';
+import { type Recipes, SEED } from '../tracker/recipes/seed.ts';
 import {
   adoptWorker,
   type BackgroundReport,
@@ -17,8 +24,7 @@ import {
   type WorkerFootprint,
   type WorkerOutcome,
 } from './agent-runtime.ts';
-import type { AdoptedClaim } from './worker-registry.ts';
-import type { SessionLimit } from './session-limit.ts';
+import { BE_BRIEF_RULE } from './be-brief.ts';
 /**
  * The harness parent loop. Structure mirrors the two-runtime design: a PARENT that runs the shared
  * Stop gate (`engine.onStop`) and WORKERS that do guide steps, one unit at a time. Workers are now
@@ -43,10 +49,10 @@ import type { SessionLimit } from './session-limit.ts';
  * spawn/hold/release across lanes. Residency caps and budgets all live in the shared gate.
  */
 import { runGuide } from './guide.ts';
-import { type Recipes, SEED } from '../tracker/recipes/seed.ts';
+import { type HubAccount, servicesLine } from './mcp-hub.ts';
 import { stoppedDirtyEntry } from './stopped-dirty.ts';
-import { planSession } from './worker-sessions.ts';
 import { validatorResumePart } from './validator-resume.ts';
+import { planSession } from './worker-sessions.ts';
 
 /** Live progress callback the extension host uses to push snapshots to the webview. */
 export type WorkerReporter = (update: WorkerUpdate) => void;
@@ -199,7 +205,10 @@ async function readHelpIndex(root: string): Promise<string> {
  */
 async function readLaneRules(root: string, role: 'task' | 'validate'): Promise<string> {
   try {
-    const out = await runGuide(['step', JSON.stringify({ page: 'lane-rules', role })], { root, timeoutMs: 30_000 });
+    const out = await runGuide(['step', JSON.stringify({ page: 'lane-rules', role })], {
+      root,
+      timeoutMs: 30_000,
+    });
     const at = out.search(/^(STANDING CONTEXT|USER RULES|CHECKS)/m);
     return at === -1 ? '' : out.slice(at).trim();
   } catch {
@@ -215,10 +224,13 @@ async function readLaneRules(root: string, role: 'task' | 'validate'): Promise<s
  */
 async function readSkills(root: string, only?: string[]): Promise<string> {
   try {
-    const out = await runGuide(['step', JSON.stringify({ page: 'skills', ...(only ? { only } : {}) })], {
-      root,
-      timeoutMs: 30_000,
-    });
+    const out = await runGuide(
+      ['step', JSON.stringify({ page: 'skills', ...(only ? { only } : {}) })],
+      {
+        root,
+        timeoutMs: 30_000,
+      },
+    );
     const at = out.indexOf('SKILLS —');
     return at === -1 ? '' : out.slice(at).trim();
   } catch {
@@ -437,50 +449,51 @@ export async function runWorker(
     ? planSession({ root: ctx.projectRoot, role, task: taskId, profile: asg.profile })
     : undefined;
   // A resume is always a fresh session: the successor is briefed with the task's whole work log.
-  const brief = opts.brief !== undefined
-    ? { system: '', prompt: opts.brief, laneRules: false }
-    : await briefText(
-    ctx,
-    role,
-    taskId,
-    messageId,
-    resume,
-    onTask && resume === true,
-    ctx.mcpAccounts?.() ?? [],
-    asg.profile,
-  );
+  const brief =
+    opts.brief !== undefined
+      ? { system: '', prompt: opts.brief, laneRules: false }
+      : await briefText(
+          ctx,
+          role,
+          taskId,
+          messageId,
+          resume,
+          onTask && resume === true,
+          ctx.mcpAccounts?.() ?? [],
+          asg.profile,
+        );
   const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
   let run: ReturnType<typeof planWorker>;
   try {
     run = planWorker({
-    role,
-    model: asg.model,
-    profile: asg.profile,
-    effort: asg.effort,
-    brief: brief.prompt,
-    system: brief.system,
-    laneRules: brief.laneRules,
-    sessionArgs: session?.args,
-    transcript: session?.transcript,
-    guideCliBin: ctx.guideCliBin,
-    nodeBin: ctx.nodeBin,
-    projectRoot: ctx.projectRoot,
-    ...(opts.cwd !== undefined && { cwd: opts.cwd }),
-    subject: taskId ?? messageId,
-    agent: `worker-${role}`,
-    idleMs,
-    onSilence: ctx.onSilence,
-    onBackground: backgroundLogger(ctx, role, taskId),
-    onStep: step => {
-      ctx.onUpdate?.({
-        agent: `worker-${role}`,
-        lane: role,
-        taskId: rowTaskId(role, taskId, step.task),
-        state: 'working',
-        message: stepMessage(step),
-        step,
-      });
-    },
+      role,
+      model: asg.model,
+      profile: asg.profile,
+      effort: asg.effort,
+      brief: brief.prompt,
+      system: brief.system,
+      laneRules: brief.laneRules,
+      sessionArgs: session?.args,
+      transcript: session?.transcript,
+      guideCliBin: ctx.guideCliBin,
+      nodeBin: ctx.nodeBin,
+      projectRoot: ctx.projectRoot,
+      ...(opts.cwd !== undefined && { cwd: opts.cwd }),
+      subject: taskId ?? messageId,
+      agent: `worker-${role}`,
+      idleMs,
+      onSilence: ctx.onSilence,
+      onBackground: backgroundLogger(ctx, role, taskId),
+      onStep: step => {
+        ctx.onUpdate?.({
+          agent: `worker-${role}`,
+          lane: role,
+          taskId: rowTaskId(role, taskId, step.task),
+          state: 'working',
+          message: stepMessage(step),
+          step,
+        });
+      },
     });
   } catch (err) {
     // A startup failure, said on the worker's own row before the lane hears it as a throw.
@@ -719,7 +732,9 @@ export function startFromPart(
   if (next.trim()) return `Start from this page:\n${next}`;
   const payload =
     role === 'triage'
-      ? messageId ? { page: 'triage', message: messageId } : { page: 'triage' }
+      ? messageId
+        ? { page: 'triage', message: messageId }
+        : { page: 'triage' }
       : taskId && { page: 'start', task: taskId };
   if (!payload) return undefined;
   return `Start page could not be read. Start on your own subject: guide step '${JSON.stringify(payload)}'`;
@@ -736,9 +751,11 @@ async function briefText(
   profile?: Profile,
 ): Promise<{ system: string; prompt: string; laneRules: boolean }> {
   const root = ctx.projectRoot;
-  const skills = role === 'task' ? await readSkills(root, profile && ctx.skillNames?.(profile)) : '';
+  const skills =
+    role === 'task' ? await readSkills(root, profile && ctx.skillNames?.(profile)) : '';
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
-  const startPart = role === 'task' || role === 'triage' ? startFromPart(next, role, taskId, messageId) : '';
+  const startPart =
+    role === 'task' || role === 'triage' ? startFromPart(next, role, taskId, messageId) : '';
   // An unreadable start page with no subject to fall back on: no brief, so no worker. A blank
   // "Start from this page:" sent a triage worker into an hour of task work via bare `{}`.
   if (startPart === undefined) throw new Error(`${role} worker not spawned: start page unreadable`);
@@ -762,7 +779,7 @@ async function briefText(
   /** USER, 2026-11-08: twelve workers each parked "repo is conflicted, how to recover?" on a history one operation restore repaired in minutes. */
   const blockerRule =
     role === 'task' || role === 'triage'
-      ? "\nREMOVE BLOCKERS YOU CAN REMOVE, THEN CONTINUE. Broken repo state (conflicts or divergence from one bad operation), hung or crashed process, missing dependency, stale build, wrong config, failing setup step: investigate and repair it yourself. Prefer reversible repairs (e.g. restore VCS to the operation before the one that broke it) and log what you did and how to undo it. \"Not my task\" or \"I did not cause it\" is never a reason to stop: while it blocks you, removing it IS your task. Question is only for what you truly cannot do or decide: choice with no clearly best option, fact only user has, action outside your reach (their hardware key, credentials, unrecoverable loss of someone's work)."
+      ? '\nREMOVE BLOCKERS YOU CAN REMOVE, THEN CONTINUE. Broken repo state (conflicts or divergence from one bad operation), hung or crashed process, missing dependency, stale build, wrong config, failing setup step: investigate and repair it yourself. Prefer reversible repairs (e.g. restore VCS to the operation before the one that broke it) and log what you did and how to undo it. "Not my task" or "I did not cause it" is never a reason to stop: while it blocks you, removing it IS your task. Question is only for what you truly cannot do or decide: choice with no clearly best option, fact only user has, action outside your reach (their hardware key, credentials, unrecoverable loss of someone\'s work).'
       : '';
   /** USER, 2026-11-08: FD1 and r8ai parked "the done-when says X, only you can widen it" when a standing rule or an earlier answer already decided it. */
   const precedenceRule =
@@ -972,7 +989,7 @@ async function briefText(
     // OBSERVED 2026-11-07: a task told its worker to hold load at 300-500 with `nohup yes &`; it
     // starved every lane for hours. The in-run guard is `loadExcess` in `run-descendants.ts`.
     'NEVER LOAD SHARED MACHINE ON PURPOSE: no CPU burners, stress tools, or extra processes to raise load — other lanes and user share it; harness stops them ("⚠ LOAD GUARD"). ' +
-    'To test behaviour under load, slow code under test instead: scaled timeouts/time, fake clocks, run\'s own concurrency limits.';
+    "To test behaviour under load, slow code under test instead: scaled timeouts/time, fake clocks, run's own concurrency limits.";
   /**
    * PARK WHAT IS NOT YOURS. User message, 2026-09-25: agents find bugs, failing tests, leftovers
    * and improvements unrelated to their task, and those must become Claude messages the user
@@ -980,7 +997,7 @@ async function briefText(
    * notes lost with the transcript. `park` is that door (`runPark`, `src/tracker/step.ts`).
    */
   const parkRule =
-    'NOT THIS TASK\'S WORK (bug, failing test, uncommitted leftovers, improvement)? ' +
+    "NOT THIS TASK'S WORK (bug, failing test, uncommitted leftovers, improvement)? " +
     'No fix here, no drop: park it, carry on — {"page":"park","task":"<id>","kind":"bug|failing-test|leftover|improvement|other","text":"<what, where, how to see it>"}. ' +
     'The user approves it into triage. Send without "text" first to read user\'s policy on what to keep.';
   /**
@@ -1095,7 +1112,7 @@ async function briefText(
    * "every decision is the user's". Only real preference calls are.
    */
   const decideRule =
-    'Park decisions as questions ONLY for real preference calls (taste, priority, user\'s own machine) — or when you disagree with user. ' +
+    "Park decisions as questions ONLY for real preference calls (taste, priority, user's own machine) — or when you disagree with user. " +
     'One option clearly best UX for user and agents, or USER note proposes change you agree with (even against current code, even "architectural"): do it, log [decision] with why.';
   const tail =
     role === 'validate'
@@ -1123,11 +1140,11 @@ async function briefText(
             '"result" not matching what command prints now = gap, most important one.',
           // Task 5s0ww9zmqlx28trendby, 2026-11-09: verdicts passed code that never did what the user
           // asked. The validator is the user's manual tester; the tracker refuses a verdict without it.
-          'ASSUME THE WORKER IS WRONG, then try to prove it. Why: the worker believes it is done, and a worker that is wrong believes so too, so its word proves nothing; your worth is catching what it got wrong. Check the main use yourself, since it may be broken too, but do not stop at the happy path: try the edges, empty and repeated runs, the failure path, and the parts of the ask the worker did not mention. First read what was ASKED — originating messages and parent ask on the start page; criteria are only the worker\'s reading of it, and criteria that shrank the ask = gap. ' +
+          "ASSUME THE WORKER IS WRONG, then try to prove it. Why: the worker believes it is done, and a worker that is wrong believes so too, so its word proves nothing; your worth is catching what it got wrong. Check the main use yourself, since it may be broken too, but do not stop at the happy path: try the edges, empty and repeated runs, the failure path, and the parts of the ask the worker did not mention. First read what was ASKED — originating messages and parent ask on the start page; criteria are only the worker's reading of it, and criteria that shrank the ask = gap. " +
             'Then: "given that request, and the worker says done — what would show it is NOT?" Find that cheapest observation and make it. Shown not done = reject with the gap. Tried hard and could not = satisfied, approve. Holds for any deliverable — code, doc, research, decision, config, data. ' +
             'Each criterion you answer (not one a validated subtask carries): use the deliverable where the user would and record "accepted":"<what you did to catch it not done → what you saw>" with "acceptedBy", best possible: ' +
             '"run" you used the delivered thing itself, the way the user will (ran the command, opened the page, followed the doc, re-derived the finding from its sources); "spec" a test that specifies the asked behaviour, mocks only at outer boundaries — only where this folder has tests (its recipes/tooling say); "looked" you inspected it; "user" user confirmed via a "confirmAcs" question. ' +
-            'Anything below "run" carries "acceptedWhyNot":"<why better was impossible>". Challenge the work: invent user stories beyond the ones it was built for, and edge cases, and play them. Validation guides hold how to exercise each kind of product (one per use case, recipe "validate:<use case>"); a refused verdict lists them. Pick every one matching this work, follow it, check the lane followed it as best it could; name them in the verdict as "guides". None matches, or one falls short: research, then read every guide before changing any, and settle the set (extend, merge, split, file new, retire) so each kind of product has one guide and nothing is lost. No reliable way at all: ask the user how, stop until answered, file their answer as the guide. A test file is "spec", never "run". Delivered thing you can call or open yourself (command, script, server, file) = do it, against throwaway state where it writes; "cannot launch from here" is no reason then. ' +
+            'Anything below "run" carries "acceptedWhyNot":"<why better was impossible>". Challenge work: invent user stories past the ones it was built for, plus edge cases, and play them. Guides = how to exercise each product, bound to its paths: {"page":"guides"}. Every changed file (bar tests, docs) has covering guide: follow each, check lane followed it best it could, name all in "guides". File with no guide, or guide falls short: research how user uses that product, read EVERY guide, settle whole set (extend, merge, split, new, retire), lose nothing, then follow. No reliable way: ask user, stop till answered, file answer as guide. A test file is "spec", never "run". Delivered thing you can call or open yourself (command, script, server, file) = do it, against throwaway state where it writes; "cannot launch from here" is no reason then. ' +
             'Verdict also carries "request":"<what was asked, in user\'s terms → what delivery does for it>". Parent: re-accept only what no validated subtask covers, plus that the subtasks add up to the whole ask.',
           // USER, 2026-10-14 (note dx069cc8): a worker's record may pass and still not prove its
           // criterion — a whole-suite run, a happy-path test. Passing is not enough; fit is judged.
@@ -1156,7 +1173,7 @@ async function briefText(
           // for no "check", then for no per-criterion results — the brief never said either was
           // required, so each run learned it from the refusal.
           'Completion REQUIRES all three, else refused: "evidence" (prose), "check" (shell cmd, exit 0 = done; guide runs it), "acChecks" — ONE entry per criterion, own "checked" (what you ran/read) and own "result" (what came back; no two alike):\n' +
-            '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","request":"<asked → what delivery does for it>","guides":["<use case>"],"acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>","accepted":"<did from user seat → saw>","acceptedBy":"run"}]}',
+            '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","request":"<asked → what delivery does for it>","guides":["<product>"],"acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>","accepted":"<did from user seat → saw>","acceptedBy":"run"}]}',
           // Task upxvxm12, 2026-10-18: 13 of 15 opencode validator runs were refused on this rule
           // first, then retried and grepped the bundle to learn it.
           'Proof rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with `&&`. File read = `grep -q`/`sed -n` command in "check", not "read X:10-20".',
@@ -1208,7 +1225,7 @@ async function briefText(
           writingRule,
           rulesEditableRule,
           imageRule,
-          "Never edit task prose. Never ask user directly. Return with verdict.",
+          'Never edit task prose. Never ask user directly. Return with verdict.',
         ].join('\n')
       : resume
         ? [
@@ -1297,7 +1314,7 @@ async function briefText(
     // it writes its first evidence field — not only in the refusal it gets after losing one.
     'Payload whose prose (evidence/result/ask/note/answer) may hold apostrophe or backtick → STDIN instead; no shell quoting, no escaping:\n' +
       "  guide step - <<'JSON'\n" +
-      '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met","check":"<command>","acChecks":[{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>"}]}\n' +
+      '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met","check":"<command>","files":["<path you changed>"],"acChecks":[{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>"}]}\n' +
       '  JSON\n' +
       "  Quoted <<'JSON' required (stops shell expanding $ and backticks); payload still ONE JSON object.",
     // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare
@@ -1323,7 +1340,13 @@ async function briefText(
   ]
     .filter(line => line !== '')
     .join('\n');
-  const prompt = ['[progress-guide harness brief]', roleLine + proofRule + blockerRule + precedenceRule, mcpLine(accounts, role), skills, ...taskPart]
+  const prompt = [
+    '[progress-guide harness brief]',
+    roleLine + proofRule + blockerRule + precedenceRule,
+    mcpLine(accounts, role),
+    skills,
+    ...taskPart,
+  ]
     .filter(line => line !== '')
     .join('\n');
   return { system, prompt, laneRules: laneRules !== '' };

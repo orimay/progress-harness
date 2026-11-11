@@ -8,8 +8,8 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask, listTasksAwaitingValidation } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
 import { MACHINE, reviseRecipe } from './recipes/store.ts';
+import { runStep } from './step.ts';
 
 /**
  * The `validating` state — the gap between "a worker says it is finished" and "it counts as
@@ -55,13 +55,18 @@ const complete = (sid: string, evidence: string): unknown => ({
   page: 'complete',
   task: sid,
   evidence,
-  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
+  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  guides: ['lane'],
+  files: [],
   check: 'node -e "process.exit(0)"',
   acChecks: [
     {
       ac: 1,
       checked: 'node -e "process.exit(0)"',
-      result: 'exit 0, the state round-tripped through the row', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run',
+      result: 'exit 0, the state round-tripped through the row',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+      accepted: 'ran it from the product entry point and saw it work',
+      acceptedBy: 'run',
     },
   ],
 });
@@ -72,7 +77,19 @@ describe('the validating state', () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
+    await reviseRecipe(db, {
+      op: 'guide:lane',
+      scope: MACHINE,
+      body: {
+        paths: ['src'],
+        carveOut: false,
+        steps:
+          'Start: fresh temp project. Drive: run the lane like the user does, from the command palette. Outcome: one change lands, board shows it. Pass: exactly one change. Fail: none or many. Traps: stale daemon. Fallback: walk stories through code, check edge tests.',
+      },
+      expect: 0,
+      reason: 'test guide',
+      source: 'user',
+    });
   });
 
   afterEach(async () => {

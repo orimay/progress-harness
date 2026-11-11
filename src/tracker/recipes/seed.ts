@@ -88,7 +88,19 @@ export interface Vcs {
 /** Tools only the author's machine has: no shipped file names them (shared/portability.test.ts). */
 export const LOCAL_ONLY_TOOLS = ['jj'];
 
-export const KNOWN_TOOLS = ['git', ...LOCAL_ONLY_TOOLS, 'svn', 'rsync', 'nuxt', 'orbstack', 'virtualbox', 'storybook', 'vitest', 'jest', 'playwright'];
+export const KNOWN_TOOLS = [
+  'git',
+  ...LOCAL_ONLY_TOOLS,
+  'svn',
+  'rsync',
+  'nuxt',
+  'orbstack',
+  'virtualbox',
+  'storybook',
+  'vitest',
+  'jest',
+  'playwright',
+];
 
 export const SEED: Recipes = {
   realTree: [
@@ -122,6 +134,9 @@ export const SEED: Recipes = {
   sync: { cmd: ['rsync', '-a', '--delete'], fileListFlag: '--files-from=', exclude: '--exclude' },
   neverCopied: [
     '.git',
+    '.jj',
+    '.hg',
+    '.svn',
     '.guide',
     'node_modules',
     'dist',
@@ -142,10 +157,32 @@ export const SEED: Recipes = {
   heavyTools: ['tsc', 'vue-tsc', 'playwright', 'jest'],
   packageManagers: ['npm', 'pnpm', 'yarn', 'bun', 'vp', 'vpx', 'vpr'],
   heavySubcommands: ['test', 'run', 'build', 'exec', 'x'],
-  cliTools: ['npm', 'pnpm', 'yarn', 'npx', 'bun', 'vp', 'vpx', 'vpr', 'tsc', 'git', 'grep', 'node', 'python3?', 'curl'],
+  cliTools: [
+    'npm',
+    'pnpm',
+    'yarn',
+    'npx',
+    'bun',
+    'vp',
+    'vpx',
+    'vpr',
+    'tsc',
+    'git',
+    'grep',
+    'node',
+    'python3?',
+    'curl',
+  ],
   rootMarkers: [['pnpm-workspace.yaml'], ['.git']],
   installBuild: 'npm run build',
-  homeBinDirs: ['.opencode/bin', '.local/bin', '.bun/bin', '.npm-global/bin', 'bin', '.opencode/node_modules/.bin'],
+  homeBinDirs: [
+    '.opencode/bin',
+    '.local/bin',
+    '.bun/bin',
+    '.npm-global/bin',
+    'bin',
+    '.opencode/node_modules/.bin',
+  ],
   vcs: {
     name: 'git',
     reads: ['log', 'show', 'diff'],

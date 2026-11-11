@@ -41,7 +41,12 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 async function seed(db: Surreal, fields: Partial<TaskRecord> = {}): Promise<string> {
   const task = await insertTask(
     db,
-    { title: 'ship the validate lane', summary: 'ship the validate lane', verify: 'it parks', ...fields },
+    {
+      title: 'ship the validate lane',
+      summary: 'ship the validate lane',
+      verify: 'it parks',
+      ...fields,
+    },
     { embedding: ZERO_EMBEDDING },
   );
   return shortId(task.id);
@@ -75,10 +80,18 @@ describe('a question parked in the validate lane’s name', () => {
     const sid = await seed(db);
     const completed = await step(db, {
       page: 'complete',
+      files: [],
       task: sid,
       evidence: 'built it and ran the check',
       check: 'node -e "process.exit(0)"',
-      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, printed nothing', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+      acChecks: [
+        {
+          ac: 1,
+          checked: 'node -e "process.exit(0)"',
+          result: 'exit 0, printed nothing',
+          reachedFrom: 'src/extension/index.ts activate → code under test',
+        },
+      ],
     });
     expect(completed.code).toBe(0);
     expect((await findTaskByShortId(db, sid))?.state).toBe('validating');
@@ -124,10 +137,17 @@ describe('a question parked in the validate lane’s name', () => {
   // froze the task. An answer from the index also starts with `✓ question` and parks nothing.
   it('prints the park receipt the host checks for only when it actually parks', async () => {
     const receipt = /✓ question \S+ parked on /;
-    const { entry } = await addTopicEntry(db, { tags: ['tracker/topic-index'], text: 'A standing rule.' });
+    const { entry } = await addTopicEntry(db, {
+      tags: ['tracker/topic-index'],
+      text: 'A standing rule.',
+    });
     const sid = await seed(db, { tags: ['tracker/topic-index'], state: 'validating' });
 
-    const answered = await step(db, { ...(park(sid, 'validate') as object), escalate: false, topicId: shortId(entry.id) });
+    const answered = await step(db, {
+      ...(park(sid, 'validate') as object),
+      escalate: false,
+      topicId: shortId(entry.id),
+    });
     expect(answered.out.join('\n')).toContain('ANSWERED FROM THE INDEX');
     expect(answered.out.join('\n')).not.toMatch(receipt);
     expect((await findTaskByShortId(db, sid))?.state).toBe('validating');

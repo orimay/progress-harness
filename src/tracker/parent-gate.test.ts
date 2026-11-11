@@ -23,9 +23,17 @@ import { runStep } from './step.ts';
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-parent-gate-root-'));
 const CHILD_SCOPE = 'Child scope is done ONLY in the child — never in this parent.';
-const SUBTREE_OWNED = '"subtreeOwned": false is ONLY for follow-up work this task will NOT perform — never for scope its children own.';
+const SUBTREE_OWNED =
+  '"subtreeOwned": false is ONLY for follow-up work this task will NOT perform — never for scope its children own.';
 // Read by the code under test; a harness worker running this suite exports them (topic tm6xyu7).
-const ENV_KEYS = ['HARNESS_WORKER', 'GUIDE_PROJECT_ROOT', 'GUIDE_CONTEXT_FILE', 'GUIDE_CONTEXT_HOOK', 'GUIDE_DB_DIR', 'GUIDE_STEP_LOG'];
+const ENV_KEYS = [
+  'HARNESS_WORKER',
+  'GUIDE_PROJECT_ROOT',
+  'GUIDE_CONTEXT_FILE',
+  'GUIDE_CONTEXT_HOOK',
+  'GUIDE_DB_DIR',
+  'GUIDE_STEP_LOG',
+];
 
 async function seed(db: Surreal, title: string, parent?: TaskRecord): Promise<TaskRecord> {
   return insertTask(
@@ -54,10 +62,18 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; text
 
 const complete = (sid: string, extra: Record<string, unknown> = {}): unknown => ({
   page: 'complete',
+  files: [],
   task: sid,
-  evidence: 'did this task\'s own work',
+  evidence: "did this task's own work",
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the parent own work round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+  acChecks: [
+    {
+      ac: 1,
+      checked: 'node -e "process.exit(0)"',
+      result: 'exit 0, the parent own work round-tripped',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+    },
+  ],
   ...extra,
 });
 
@@ -114,7 +130,11 @@ describe('a parent with unfinished children', () => {
     const child = await seed(db, 'a finished piece', parent);
     await setTaskState(db, child.id, 'done');
     // A parent with children meets the quality gate first.
-    const started = await step(db, { page: 'start', task: shortId(parent.id), qualityReview: 'polished' });
+    const started = await step(db, {
+      page: 'start',
+      task: shortId(parent.id),
+      qualityReview: 'polished',
+    });
     expect(started.text).toContain(CHILD_SCOPE);
     expect(started.text).toContain(SUBTREE_OWNED);
   });
@@ -139,7 +159,9 @@ describe('a parent with unfinished children', () => {
     });
     expect(extended.code).toBe(0);
     expect(extended.text).toContain('YOUR RUN ENDS HERE');
-    expect(extended.text).toContain('Do not start or work child yourself, and do not do its scope in this task');
+    expect(extended.text).toContain(
+      'Do not start or work child yourself, and do not do its scope in this task',
+    );
     expect(extended.text).toContain('child scope is done ONLY in the child');
     expect((await readTask(db, parent)).state).toBe('open');
   });
@@ -150,8 +172,15 @@ describe('a parent with unfinished children', () => {
     process.env.HARNESS_WORKER = 'task';
     const parent = await seed(db, 'the umbrella');
     await setTaskState(db, parent.id, 'in_progress');
-    const extended = await step(db, { page: 'extend', task: shortId(parent.id), ask: 'a piece', verify: 'the piece is done' });
-    expect(extended.text).toContain('Every piece you KNOW now filed? Missing one → extend it before you stop.');
+    const extended = await step(db, {
+      page: 'extend',
+      task: shortId(parent.id),
+      ask: 'a piece',
+      verify: 'the piece is done',
+    });
+    expect(extended.text).toContain(
+      'Every piece you KNOW now filed? Missing one → extend it before you stop.',
+    );
     expect(extended.text).toContain('Pieces found later: file them when this task comes back.');
   });
 
@@ -160,11 +189,19 @@ describe('a parent with unfinished children', () => {
     const parent = await seed(db, 'the umbrella');
     const child = await seed(db, 'first round', parent);
     await setTaskState(db, child.id, 'done');
-    const started = await step(db, { page: 'start', task: shortId(parent.id), qualityReview: 'polished' });
+    const started = await step(db, {
+      page: 'start',
+      task: shortId(parent.id),
+      qualityReview: 'polished',
+    });
     expect(started.text).toContain('▶ CAME BACK — 1 subtask(s) finished:');
     expect(started.text).toContain(`${shortId(child.id)} [done] "first round"`);
-    expect(started.text).toContain('WHOLE ask (body, criteria, message) covered by your own work + these children?');
-    expect(started.text).toContain(`{"page":"extend","task":"${shortId(parent.id)}","ask":"<the missing piece>"`);
+    expect(started.text).toContain(
+      'WHOLE ask (body, criteria, message) covered by your own work + these children?',
+    );
+    expect(started.text).toContain(
+      `{"page":"extend","task":"${shortId(parent.id)}","ask":"<the missing piece>"`,
+    );
     expect(started.text).toContain('file EVERY missing piece in ONE Bash command');
   });
 
@@ -188,8 +225,10 @@ describe('a parent with unfinished children', () => {
         { title: 'second ask', verify: 'second ask is done' },
       ],
     });
-    expect(split.text, split.text).toContain("YOUR RUN ENDS HERE");
-    expect(split.text).toContain('Do not start or work child yourself, and do not do its scope in this task');
+    expect(split.text, split.text).toContain('YOUR RUN ENDS HERE');
+    expect(split.text).toContain(
+      'Do not start or work child yourself, and do not do its scope in this task',
+    );
   });
 
   it('child added while a lane worker holds the parent: complete is refused and the parent goes back to pool', async () => {

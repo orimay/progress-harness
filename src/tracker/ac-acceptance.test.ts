@@ -7,8 +7,8 @@ import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
-import { reviseRecipe } from './recipes/store.ts';
 import { shortId } from './display.ts';
+import { reviseRecipe } from './recipes/store.ts';
 import { runStep } from './step.ts';
 
 /**
@@ -39,8 +39,17 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
   return { code, out: out.join('\n') };
 }
 
-const entry = (ac: number, extra: Record<string, unknown> = {}) => ({ ac, checked: CHECK, result: 'exit 0, it runs', reachedFrom: WIRED, ...extra });
-const ran = { accepted: 'ran the lane from the command palette and saw one change land', acceptedBy: 'run' };
+const entry = (ac: number, extra: Record<string, unknown> = {}) => ({
+  ac,
+  checked: CHECK,
+  result: 'exit 0, it runs',
+  reachedFrom: WIRED,
+  ...extra,
+});
+const ran = {
+  accepted: 'ran the lane from the command palette and saw one change land',
+  acceptedBy: 'run',
+};
 
 describe('the validator accepts each criterion from the user seat', () => {
   let db: Surreal;
@@ -54,11 +63,28 @@ describe('the validator accepts each criterion from the user seat', () => {
     ({ db } = await createMemDb());
     task = await insertTask(
       db,
-      { title: 'lane lands changes', summary: 'lane lands changes', verify: 'lands', acs: ['lane lands one change at a time'] },
+      {
+        title: 'lane lands changes',
+        summary: 'lane lands changes',
+        verify: 'lands',
+        acs: ['lane lands one change at a time'],
+      },
       { embedding: ZERO_EMBEDDING },
     );
     sid = shortId(task.id);
-    await reviseRecipe(db, { op: 'validate:lane', scope: ROOT, body: 'run the lane and watch one change land', expect: 0, reason: 'test guide', source: 'user' });
+    await reviseRecipe(db, {
+      op: 'guide:lane',
+      scope: ROOT,
+      body: {
+        paths: ['src'],
+        carveOut: false,
+        steps:
+          'Start: fresh temp project. Drive: run the lane like the user does, from the command palette. Outcome: one change lands, board shows it. Pass: exactly one change. Fail: none or many. Traps: stale daemon. Fallback: walk stories through code, check edge tests.',
+      },
+      expect: 0,
+      reason: 'test guide',
+      source: 'user',
+    });
   });
 
   afterEach(async () => {
@@ -68,7 +94,16 @@ describe('the validator accepts each criterion from the user seat', () => {
     else process.env.GUIDE_PROJECT_ROOT = savedRoot;
   });
 
-  const complete = (extra: Record<string, unknown>) => step(db, { page: 'complete', task: sid, evidence: 'ran it', check: CHECK, guides: ['lane'], ...extra });
+  const complete = (extra: Record<string, unknown>) =>
+    step(db, {
+      page: 'complete',
+      task: sid,
+      evidence: 'ran it',
+      check: CHECK,
+      guides: ['lane'],
+      files: [],
+      ...extra,
+    });
 
   it('leaves the builder completion unaffected', async () => {
     await complete({ acChecks: [entry(1)] });
@@ -78,7 +113,9 @@ describe('the validator accepts each criterion from the user seat', () => {
   it('keeps the request the verdict judged against on the task', async () => {
     await complete({ acChecks: [entry(1)] });
     await complete({ acChecks: [entry(1, ran)], request: REQUEST });
-    const [rows] = await db.query<[TaskRecord[]]>('SELECT verdict_request FROM $id', { id: task.id });
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT verdict_request FROM $id', {
+      id: task.id,
+    });
     expect(rows?.[0]?.verdict_request).toBe(REQUEST);
   });
 
@@ -91,7 +128,10 @@ describe('the validator accepts each criterion from the user seat', () => {
 
   it('refuses acceptance short of a run without saying why', async () => {
     await complete({ acChecks: [entry(1)] });
-    const r = await complete({ acChecks: [entry(1, { accepted: ran.accepted, acceptedBy: 'spec' })], request: REQUEST });
+    const r = await complete({
+      acChecks: [entry(1, { accepted: ran.accepted, acceptedBy: 'spec' })],
+      request: REQUEST,
+    });
     expect(r.out).toContain('"acceptedWhyNot"');
     expect(await stateOf(db, task.id)).toBe('validating');
   });
@@ -99,7 +139,13 @@ describe('the validator accepts each criterion from the user seat', () => {
   it('refuses a run that names a test file', async () => {
     await complete({ acChecks: [entry(1)] });
     const r = await complete({
-      acChecks: [entry(1, { checked: 'faketest run src/x.test.ts', accepted: ran.accepted, acceptedBy: 'run' })],
+      acChecks: [
+        entry(1, {
+          checked: 'faketest run src/x.test.ts',
+          accepted: ran.accepted,
+          acceptedBy: 'run',
+        }),
+      ],
       check: 'faketest run src/x.test.ts',
       request: REQUEST,
     });
@@ -110,7 +156,13 @@ describe('the validator accepts each criterion from the user seat', () => {
   it('refuses user acceptance with no answered confirm question', async () => {
     await complete({ acChecks: [entry(1)] });
     const r = await complete({
-      acChecks: [entry(1, { accepted: ran.accepted, acceptedBy: 'user', acceptedWhyNot: 'only the user can judge how it reads' })],
+      acChecks: [
+        entry(1, {
+          accepted: ran.accepted,
+          acceptedBy: 'user',
+          acceptedWhyNot: 'only the user can judge how it reads',
+        }),
+      ],
       request: REQUEST,
     });
     expect(r.out).toContain('confirmAcs');
@@ -124,22 +176,44 @@ describe('the validator accepts each criterion from the user seat', () => {
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
-  // USER, 2026-11-10: every verdict follows the folder's validation guide (a "validate" recipe).
-  it('refuses a verdict that names no validation guide, lists the held ones, and says how to build one', async () => {
-    await complete({ acChecks: [entry(1)] });
-    const r = await complete({ acChecks: [entry(1, ran)], request: REQUEST, guides: undefined });
-    expect(r.out).toContain('names no validation guide');
-    expect(r.out).toContain('lane — run the lane and watch one change land');
-    expect(r.out).toContain('"op":"validate:<use case>"');
-    expect(r.out).toContain('ask the user');
+  // USER, 2026-11-11: builder names the files it changed; "files":[] says outright it changed none.
+  it('refuses a builder completion that does not say which files it changed', async () => {
+    const r = await complete({ acChecks: [entry(1)], files: undefined });
+    expect(r.out).toContain('"files"');
+    expect(r.out).toContain('"files":[]');
+    expect(await stateOf(db, task.id)).not.toBe('validating');
+  });
+
+  // USER, 2026-11-11: every changed file (bar tests and docs) is covered by a guide the verdict names.
+  it('refuses a verdict that skips the guide covering a changed file, and lists files no guide covers', async () => {
+    await complete({
+      acChecks: [entry(1)],
+      files: ['src/lane.ts', 'src/lane.test.ts', 'docs/lane.md', 'tools/sweep.ts'],
+    });
+    const r = await complete({ acChecks: [entry(1, ran)], request: REQUEST, guides: [] });
+    expect(r.out).toContain('src/lane.ts → "lane"');
+    expect(r.out).toContain('NO guide covers:\n  tools/sweep.ts');
+    expect(r.out).toContain('Not named in "guides": "lane"');
+    expect(r.out).not.toContain('lane.test.ts');
+    expect(r.out).not.toContain('docs/lane.md');
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
-  it('refuses a use case no guide covers', async () => {
-    await complete({ acChecks: [entry(1)] });
-    const r = await complete({ acChecks: [entry(1, ran)], request: REQUEST, guides: ['lane', 'panel'] });
-    expect(r.out).toContain('no validation guide for "panel"');
+  it('refuses a guide name that does not exist', async () => {
+    await complete({ acChecks: [entry(1)], files: ['src/lane.ts'] });
+    const r = await complete({
+      acChecks: [entry(1, ran)],
+      request: REQUEST,
+      guides: ['lane', 'panel'],
+    });
+    expect(r.out).toContain('No such guide: "panel"');
     expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  it('passes a verdict naming the guide of every changed file', async () => {
+    await complete({ acChecks: [entry(1)], files: ['src/lane.ts'] });
+    await complete({ acChecks: [entry(1, ran)], request: REQUEST });
+    expect(await stateOf(db, task.id)).toBe('done');
   });
 
   it('passes a verdict accepted by a run against the request', async () => {
@@ -152,17 +226,61 @@ describe('the validator accepts each criterion from the user seat', () => {
   it('does not re-accept a criterion a validated subtask carries', async () => {
     const parent = await insertTask(
       db,
-      { title: 'both parts', summary: 'both parts', verify: 'both', acs: ['child part works', 'glue works'] },
+      {
+        title: 'both parts',
+        summary: 'both parts',
+        verify: 'both',
+        acs: ['child part works', 'glue works'],
+      },
       { embedding: ZERO_EMBEDDING },
     );
-    const child = await insertTask(db, { title: 'child part', summary: 'child part', verify: 'child', parent: parent.id }, { embedding: ZERO_EMBEDDING });
+    const child = await insertTask(
+      db,
+      { title: 'child part', summary: 'child part', verify: 'child', parent: parent.id },
+      { embedding: ZERO_EMBEDDING },
+    );
     const kid = shortId(child.id);
     const psid = shortId(parent.id);
-    await step(db, { page: 'complete', task: kid, evidence: 'built', check: CHECK, guides: ['lane'], acChecks: [entry(1)] });
-    await step(db, { page: 'complete', task: kid, evidence: 're-ran', check: CHECK, guides: ['lane'], acChecks: [entry(1, ran)], request: REQUEST });
+    await step(db, {
+      page: 'complete',
+      task: kid,
+      evidence: 'built',
+      check: CHECK,
+      guides: ['lane'],
+      files: [],
+      acChecks: [entry(1)],
+    });
+    await step(db, {
+      page: 'complete',
+      task: kid,
+      evidence: 're-ran',
+      check: CHECK,
+      guides: ['lane'],
+      files: [],
+      acChecks: [entry(1, ran)],
+      request: REQUEST,
+    });
     expect(await stateOf(db, child.id)).toBe('done');
-    await step(db, { page: 'complete', task: psid, evidence: 'glued', check: CHECK, guides: ['lane'], acChecks: [entry(2)], acCoverage: [{ ac: 1, subtask: kid }] });
-    await step(db, { page: 'complete', task: psid, evidence: 're-ran glue', check: CHECK, guides: ['lane'], acChecks: [entry(2, ran)], request: REQUEST });
+    await step(db, {
+      page: 'complete',
+      task: psid,
+      evidence: 'glued',
+      check: CHECK,
+      guides: ['lane'],
+      files: [],
+      acChecks: [entry(2)],
+      acCoverage: [{ ac: 1, subtask: kid }],
+    });
+    await step(db, {
+      page: 'complete',
+      task: psid,
+      evidence: 're-ran glue',
+      check: CHECK,
+      guides: ['lane'],
+      files: [],
+      acChecks: [entry(2, ran)],
+      request: REQUEST,
+    });
     expect(await stateOf(db, parent.id)).toBe('done');
   });
 });

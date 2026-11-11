@@ -1,4 +1,3 @@
-import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,8 +9,9 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
+import { SEED } from './recipes/seed.ts';
 import { MACHINE, reviseRecipe } from './recipes/store.ts';
+import { runStep } from './step.ts';
 
 /**
  * USER, 2026-10-14 (note dxed0aff): a worker cannot mark a criterion passed, it can only add
@@ -26,10 +26,16 @@ execFileSync(SEED.vcs.name, ['config', 'user.email', 't@example.com'], { cwd: RO
 execFileSync(SEED.vcs.name, ['config', 'user.name', 'test'], { cwd: ROOT });
 writeFileSync(join(ROOT, 'thing.ts'), 'export const a = 1;\n');
 // A declared typecheck that passes: a floor that cannot run keeps the validator.
-writeFileSync(join(ROOT, 'package.json'), JSON.stringify({ scripts: { typecheck: 'node -e "process.exit(0)"' } }));
+writeFileSync(
+  join(ROOT, 'package.json'),
+  JSON.stringify({ scripts: { typecheck: 'node -e "process.exit(0)"' } }),
+);
 execFileSync(SEED.vcs.name, ['add', '.'], { cwd: ROOT });
 execFileSync(SEED.vcs.name, ['commit', '-qm', 'base'], { cwd: ROOT });
-const BASE = execFileSync(SEED.vcs.name, ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+const BASE = execFileSync(SEED.vcs.name, ['rev-parse', 'HEAD'], {
+  cwd: ROOT,
+  encoding: 'utf8',
+}).trim();
 
 function commit(): void {
   execFileSync(SEED.vcs.name, ['add', '.'], { cwd: ROOT });
@@ -67,10 +73,20 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 const complete = (sid: string): unknown => ({
   page: 'complete',
   task: sid,
-  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'], evidence: 'changed the one export and re-ran the command that would fail without it',
+  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  guides: ['lane'],
+  files: [],
+  evidence: 'changed the one export and re-ran the command that would fail without it',
   check: 'node -e "process.exit(0)"',
   acChecks: [
-    { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the export is there', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' },
+    {
+      ac: 1,
+      checked: 'node -e "process.exit(0)"',
+      result: 'exit 0, the export is there',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+      accepted: 'ran it from the product entry point and saw it work',
+      acceptedBy: 'run',
+    },
   ],
 });
 
@@ -85,7 +101,19 @@ describe("a worker's completion", () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
+    await reviseRecipe(db, {
+      op: 'guide:lane',
+      scope: MACHINE,
+      body: {
+        paths: ['src'],
+        carveOut: false,
+        steps:
+          'Start: fresh temp project. Drive: run the lane like the user does, from the command palette. Outcome: one change lands, board shows it. Pass: exactly one change. Fail: none or many. Traps: stale daemon. Fallback: walk stories through code, check edge tests.',
+      },
+      expect: 0,
+      reason: 'test guide',
+      source: 'user',
+    });
     execFileSync(SEED.vcs.name, ['reset', '-q', '--hard', BASE], { cwd: ROOT });
     execFileSync(SEED.vcs.name, ['clean', '-qfd'], { cwd: ROOT });
   });
@@ -134,6 +162,8 @@ describe("a worker's completion", () => {
     const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
     const notes = rows?.[0]?.dx_notes ?? '';
     expect(notes.indexOf('Criteria proofs (1)')).toBeGreaterThanOrEqual(0);
-    expect(notes.indexOf('Criteria verified (1):')).toBeGreaterThan(notes.indexOf('Criteria proofs (1)'));
+    expect(notes.indexOf('Criteria verified (1):')).toBeGreaterThan(
+      notes.indexOf('Criteria proofs (1)'),
+    );
   });
 });

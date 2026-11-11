@@ -49,7 +49,12 @@ describe('each criterion names where the product reaches it', () => {
     ({ db } = await createMemDb());
     task = await insertTask(
       db,
-      { title: 'weave lane lands changes', summary: 'weave lane lands changes', verify: 'lands', acs: ['weave lane lands one change at a time'] },
+      {
+        title: 'weave lane lands changes',
+        summary: 'weave lane lands changes',
+        verify: 'lands',
+        acs: ['weave lane lands one change at a time'],
+      },
       { embedding: ZERO_EMBEDDING },
     );
     sid = shortId(task.id);
@@ -63,7 +68,14 @@ describe('each criterion names where the product reaches it', () => {
   });
 
   const complete = (entry: Record<string, unknown>) =>
-    step(db, { page: 'complete', task: sid, evidence: 'ran it', check: RUNS, acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, landed one', ...entry }] });
+    step(db, {
+      page: 'complete',
+      files: [],
+      task: sid,
+      evidence: 'ran it',
+      check: RUNS,
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, landed one', ...entry }],
+    });
 
   it('refuses a proof that says nothing about the product entry point', async () => {
     const r = await complete({});
@@ -73,7 +85,9 @@ describe('each criterion names where the product reaches it', () => {
   });
 
   it('refuses a reachedFrom that points only at test files', async () => {
-    const r = await complete({ reachedFrom: 'src/engine/lane-pool.test.ts calls weave() directly' });
+    const r = await complete({
+      reachedFrom: 'src/engine/lane-pool.test.ts calls weave() directly',
+    });
     expect(r.out).toContain('only tests');
     expect(await stateOf(db, task.id)).toBe('open');
   });
@@ -91,29 +105,46 @@ describe('each criterion names where the product reaches it', () => {
   });
 
   it('accepts a product entry point with its call path', async () => {
-    const r = await complete({ reachedFrom: 'src/extension/task-supervisor.ts:904 runLanes → weave() on every validated lane' });
+    const r = await complete({
+      reachedFrom:
+        'src/extension/task-supervisor.ts:904 runLanes → weave() on every validated lane',
+    });
     expect(r.out).not.toContain('"reachedFrom"');
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
   it('accepts noEntryPoint with a reason for a criterion that is not product behaviour', async () => {
-    const r = await complete({ noEntryPoint: 'criterion is about the wording of a doc, nothing runs it' });
+    const r = await complete({
+      noEntryPoint: 'criterion is about the wording of a doc, nothing runs it',
+    });
     expect(await stateOf(db, task.id)).toBe('validating');
     expect(r.out).not.toContain('"reachedFrom"');
   });
 
   it('the ac page refuses a mid-work record without it too', async () => {
-    const r = await step(db, { page: 'ac', task: sid, acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, landed one' }] });
+    const r = await step(db, {
+      page: 'ac',
+      task: sid,
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, landed one' }],
+    });
     expect(r.out).toContain('NOT recorded');
     expect(r.out).toContain('"reachedFrom"');
   });
 
   it('a mid-work record keeps reachedFrom so complete accepts it later', async () => {
     await step(db, {
-      page: 'ac', task: sid,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, landed one', reachedFrom: 'src/extension/task-supervisor.ts:904 runLanes → weave()' }],
+      page: 'ac',
+      task: sid,
+      acChecks: [
+        {
+          ac: 1,
+          checked: RUNS,
+          result: 'exit 0, landed one',
+          reachedFrom: 'src/extension/task-supervisor.ts:904 runLanes → weave()',
+        },
+      ],
     });
-    await step(db, { page: 'complete', task: sid, evidence: 'ran it', check: RUNS });
+    await step(db, { page: 'complete', files: [], task: sid, evidence: 'ran it', check: RUNS });
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 });

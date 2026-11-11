@@ -8,8 +8,8 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
 import { MACHINE, reviseRecipe } from './recipes/store.ts';
+import { runStep } from './step.ts';
 
 /**
  * msg axaw7buj: a parent criterion carried by a subtask its OWN validator passed is trusted on that
@@ -42,7 +42,9 @@ const complete = (sid: string, evidence: string, extra: Record<string, unknown>)
   page: 'complete',
   task: sid,
   evidence,
-  request: 'the user asked for this change; ran the product and saw it do exactly that', guides: ['lane'],
+  request: 'the user asked for this change; ran the product and saw it do exactly that',
+  guides: ['lane'],
+  files: [],
   check: CHECK,
   ...extra,
 });
@@ -54,25 +56,56 @@ async function parentWithSubtask(
 ): Promise<{ parent: TaskRecord; sid: string; kid: string }> {
   const parent = await insertTask(
     db,
-    { title: 'ship both parts', summary: 'ship both parts', verify: 'both parts ship', acs: ['the child part works', 'the parent glue works'] },
+    {
+      title: 'ship both parts',
+      summary: 'ship both parts',
+      verify: 'both parts ship',
+      acs: ['the child part works', 'the parent glue works'],
+    },
     { embedding: ZERO_EMBEDDING },
   );
   const child = await insertTask(
     db,
-    { title: 'ship the child part', summary: 'ship the child part', verify: 'child part works', parent: parent.id },
+    {
+      title: 'ship the child part',
+      summary: 'ship the child part',
+      verify: 'child part works',
+      parent: parent.id,
+    },
     { embedding: ZERO_EMBEDDING },
   );
   const kid = shortId(child.id);
-  const childAc = { acChecks: [{ ac: 1, checked: CHECK, result: 'exit 0, child part runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }] };
+  const childAc = {
+    acChecks: [
+      {
+        ac: 1,
+        checked: CHECK,
+        result: 'exit 0, child part runs',
+        reachedFrom: 'src/extension/index.ts activate → code under test',
+        accepted: 'ran it from the product entry point and saw it work',
+        acceptedBy: 'run',
+      },
+    ],
+  };
   expect((await step(db, complete(kid, 'built the child part', childAc))).code).toBe(0);
-  if (childValidated) expect((await step(db, complete(kid, 're-ran the child check', childAc))).code).toBe(0);
+  if (childValidated)
+    expect((await step(db, complete(kid, 're-ran the child check', childAc))).code).toBe(0);
   else await db.query("UPDATE $id SET state = 'done'", { id: child.id });
   expect((await readTask(db, child)).state).toBe('done');
   const sid = shortId(parent.id);
   const built = await step(
     db,
     complete(sid, 'glued the parts', {
-      acChecks: [{ ac: 2, checked: CHECK, result: 'exit 0, glue runs', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }],
+      acChecks: [
+        {
+          ac: 2,
+          checked: CHECK,
+          result: 'exit 0, glue runs',
+          reachedFrom: 'src/extension/index.ts activate → code under test',
+          accepted: 'ran it from the product entry point and saw it work',
+          acceptedBy: 'run',
+        },
+      ],
       acCoverage: [{ ac: 1, subtask: kid }],
     }),
   );
@@ -81,7 +114,18 @@ async function parentWithSubtask(
   return { parent, sid, kid };
 }
 
-const ownGlueOnly = { acChecks: [{ ac: 2, checked: CHECK, result: 'exit 0, glue re-ran', reachedFrom: 'src/extension/index.ts activate → code under test', accepted: 'ran it from the product entry point and saw it work', acceptedBy: 'run' }] };
+const ownGlueOnly = {
+  acChecks: [
+    {
+      ac: 2,
+      checked: CHECK,
+      result: 'exit 0, glue re-ran',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+      accepted: 'ran it from the product entry point and saw it work',
+      acceptedBy: 'run',
+    },
+  ],
+};
 
 describe("a parent's validator and its subtasks", () => {
   let db: Surreal;
@@ -91,7 +135,19 @@ describe("a parent's validator and its subtasks", () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    await reviseRecipe(db, { op: 'validate:lane', scope: MACHINE, body: 'run the lane', expect: 0, reason: 'test guide', source: 'user' });
+    await reviseRecipe(db, {
+      op: 'guide:lane',
+      scope: MACHINE,
+      body: {
+        paths: ['src'],
+        carveOut: false,
+        steps:
+          'Start: fresh temp project. Drive: run the lane like the user does, from the command palette. Outcome: one change lands, board shows it. Pass: exactly one change. Fail: none or many. Traps: stale daemon. Fallback: walk stories through code, check edge tests.',
+      },
+      expect: 0,
+      reason: 'test guide',
+      source: 'user',
+    });
   });
 
   afterEach(async () => {
@@ -122,7 +178,10 @@ describe("a parent's validator and its subtasks", () => {
     expect((await readTask(db, parent)).state).toBe('validating');
     const claimed = await step(
       db,
-      complete(sid, 're-ran the glue check', { ...ownGlueOnly, acCoverage: [{ ac: 1, subtask: kid }] }),
+      complete(sid, 're-ran the glue check', {
+        ...ownGlueOnly,
+        acCoverage: [{ ac: 1, subtask: kid }],
+      }),
     );
     expect(claimed.out).toContain(`names subtask ${kid}, which no validator passed`);
     expect((await readTask(db, parent)).state).toBe('validating');

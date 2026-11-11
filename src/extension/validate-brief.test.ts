@@ -14,7 +14,8 @@ import { describe, expect, it } from 'vitest';
  * flake gate in `src/tracker/validator-verdict.test.ts`.
  */
 const harness = readFileSync(join(import.meta.dirname, 'harness.ts'), 'utf8');
-const validateTail = /role === 'validate'\n\s+\? \[([\s\S]*?)\]\.join\('\\n'\)/.exec(harness)?.[1] ?? '';
+const validateTail =
+  /role === 'validate'\n\s+\? \[([\s\S]*?)\]\.join\('\\n'\)/.exec(harness)?.[1] ?? '';
 
 describe('the validate brief', () => {
   it('says complete needs evidence, a check and one acChecks entry per criterion', () => {
@@ -22,7 +23,7 @@ describe('the validate brief', () => {
     expect(validateTail).toContain('"check" (shell cmd, exit 0 = done');
     expect(validateTail).toContain('"acChecks" — ONE entry per criterion');
     expect(validateTail).toContain(
-      '{"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","request":"<asked → what delivery does for it>","guides":["<use case>"],"acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>","accepted":"<did from user seat → saw>","acceptedBy":"run"}]}',
+      '{"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","request":"<asked → what delivery does for it>","guides":["<product>"],"acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<openable start → path to the new work>","accepted":"<did from user seat → saw>","acceptedBy":"run"}]}',
     );
   });
 

@@ -47,10 +47,18 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 
 const complete = (sid: string, extra: Record<string, unknown> = {}): unknown => ({
   page: 'complete',
+  files: [],
   task: sid,
   evidence: 'the board renders the column after the rebuild',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the column is rendered', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+  acChecks: [
+    {
+      ac: 1,
+      checked: 'node -e "process.exit(0)"',
+      result: 'exit 0, the column is rendered',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+    },
+  ],
   ...extra,
 });
 

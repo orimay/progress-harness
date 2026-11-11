@@ -35,7 +35,14 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 const FINISH = {
   evidence: 'did it',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, one test passed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
+  acChecks: [
+    {
+      ac: 1,
+      checked: 'node -e "process.exit(0)"',
+      result: 'exit 0, one test passed',
+      reachedFrom: 'src/extension/index.ts activate → code under test',
+    },
+  ],
 };
 const idOf = (out: string): string => /research (r\w+)/.exec(out)?.[1] ?? '';
 
@@ -58,7 +65,13 @@ describe('research page', () => {
     return shortId(task.id);
   };
   const spawn = (task: string, question: string) =>
-    step(db, { page: 'research', task, question, context: 'file a.ts holds X', skills: ['simplify'] });
+    step(db, {
+      page: 'research',
+      task,
+      question,
+      context: 'file a.ts holds X',
+      skills: ['simplify'],
+    });
 
   it('spawns a record and reads it back by id and in the list', async () => {
     const sid = await seed();
@@ -105,7 +118,9 @@ describe('research page', () => {
     for (const q of ['a', 'b', 'c', 'd', 'e']) {
       const made = await spawn(sid, q);
       expect(made.code).toBe(0);
-      expect((await step(db, { page: 'research', task: sid, id: idOf(made.out), answer: 'done' })).code).toBe(0);
+      expect(
+        (await step(db, { page: 'research', task: sid, id: idOf(made.out), answer: 'done' })).code,
+      ).toBe(0);
     }
     const sixth = await spawn(sid, 'f');
     expect(sixth.code).toBe(1);
@@ -130,7 +145,7 @@ describe('research page', () => {
     await spawn(sid, 'q');
     const leaf = await nextLeaf(db);
     expect(leaf === null || shortId(leaf.id) === sid).toBe(true);
-    const done = await step(db, { page: 'complete', task: sid, ...FINISH });
+    const done = await step(db, { page: 'complete', files: [], task: sid, ...FINISH });
     expect(done.code).toBe(0);
   });
 
@@ -142,7 +157,7 @@ describe('research page', () => {
     await step(db, { page: 'research', task: sid, id: read, answer: 'A2' });
     const shown = await step(db, { page: 'research', task: sid, id: read });
     expect(shown.out).toContain('A2');
-    const done = await step(db, { page: 'complete', task: sid, ...FINISH });
+    const done = await step(db, { page: 'complete', files: [], task: sid, ...FINISH });
     expect(done.code).toBe(0);
     expect(done.out).toMatch(new RegExp(`unread.*${unread}`, 'i'));
     expect(done.out).not.toContain(read);
@@ -151,7 +166,7 @@ describe('research page', () => {
   it('marks running records abandoned when the parent completes', async () => {
     const sid = await seed();
     const rid = idOf((await spawn(sid, 'q')).out);
-    await step(db, { page: 'complete', task: sid, ...FINISH });
+    await step(db, { page: 'complete', files: [], task: sid, ...FINISH });
     const one = await step(db, { page: 'research', task: sid, id: rid });
     expect(one.out).toContain('abandoned');
   });
@@ -162,7 +177,11 @@ describe('research page', () => {
     const failed = idOf((await spawn(sid, 'q2')).out);
     await step(db, { page: 'research', task: sid, id: failed, failed: 'hung', timedOut: true });
     await step(db, { page: 'state', task: sid, to: 'open' });
-    expect((await step(db, { page: 'research', task: sid, id: running })).out).toContain('abandoned');
-    expect((await step(db, { page: 'research', task: sid, id: failed })).out).toContain('timed-out');
+    expect((await step(db, { page: 'research', task: sid, id: running })).out).toContain(
+      'abandoned',
+    );
+    expect((await step(db, { page: 'research', task: sid, id: failed })).out).toContain(
+      'timed-out',
+    );
   });
 });
