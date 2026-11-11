@@ -985,11 +985,15 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const spawnInLane = async (task: TaskRecord): Promise<TaskSpawn> => {
     if (!deps.projectDir) return deps.spawn(task);
     let outcome = TaskSpawn.skipped as TaskSpawn;
+    // The parent's records say which of its ACs this task covers.
+    const parent = task.parent
+      ? await getTask(await deps.connect(), task.parent as RecordId<'task'>).catch(() => null)
+      : null;
     const [result] = await runLanes({
       weaveLane,
       projectDir: deps.projectDir,
       wanted: lanes,
-      tasks: [areaOf(task)],
+      tasks: [laneTaskOf(task, parent ?? undefined)],
       // Hand-back broke: parallel is switched off and the evidence goes into a task on the board.
       fileRepairTask,
       // A red rerun, or the review marking one task incompatible: only that task goes back to work.
