@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Surreal } from 'surrealdb';
 import { type IsolationRecipe, loadRecipe } from '../engine/isolation-recipe.ts';
-import { editRecipe, parallelStatus, recordImpossible, recordResearchTask, tryRepair } from '../engine/parallel-guard.ts';
+import { editRecipe, parallelStatus, recordImpossible, recordResearchCheck, recordResearchTask, tryRepair } from '../engine/parallel-guard.ts';
 import { insertTask } from './db/tasks.ts';
 
 export interface ParallelPageInput {
@@ -67,15 +67,21 @@ function parallelOn(root: string): boolean {
 /**
  * Router hook: in a tracker project (has `.guide`) with parallel off and no impossible-verdict,
  * files one research task deciding whether parallel can work here. Not refiled while it is live.
+ * Every check's outcome lands in the state file as `researchCheck`.
  */
 export async function ensureParallelResearch(db: Surreal, root: string): Promise<void> {
-  if (!existsSync(join(root, '.guide')) || parallelOn(root)) return;
+  if (!existsSync(join(root, '.guide'))) return;
+  recordResearchCheck(root, await researchOutcome(db, root));
+}
+
+async function researchOutcome(db: Surreal, root: string): Promise<string> {
+  if (parallelOn(root)) return 'parallel on';
   const st = parallelStatus(root);
-  if (st.impossible) return;
+  if (st.impossible) return `impossible-verdict holds: ${st.impossible}`;
   if (st.researchTask) {
     const [rows] = await db.query<[{ state: string }[]]>('SELECT state FROM type::record($id)', { id: st.researchTask });
     const state = rows?.[0]?.state;
-    if (state && state !== 'done' && state !== 'archived') return;
+    if (state && state !== 'done' && state !== 'archived') return `research live ${st.researchTask}`;
   }
   const row = await insertTask(db, {
     summary: 'Decide whether parallel lanes can work in this project',
@@ -88,6 +94,7 @@ export async function ensureParallelResearch(db: Surreal, root: string): Promise
     tags: ['parallel'],
   });
   recordResearchTask(root, String(row.id));
+  return `filed ${String(row.id)}`;
 }
 
 function fail(msg: string): number {

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
+import { insertTask } from './db/tasks.ts';
 import { runStep } from './step.ts';
 
 /** Router serves a research step while parallel is off; it ends in mode on or an impossible-verdict. */
@@ -70,5 +71,17 @@ describe('parallel research step', () => {
     expect((await step(db, { page: 'parallel' })).out).toContain('impossible here: hand-backs overwrite each other');
     await db.query(`UPDATE task SET state = 'done'`);
     expect((await step(db, { page: 'next' })).out).toMatch(/^none/m);
+  }, 60_000);
+
+  it('is filed while a worker holds an in-progress task, and the check is recorded', async () => {
+    await insertTask(db, { title: 'busy', summary: 'busy', tags: ['x'] }, { embedding: Array.from({ length: 384 }, () => 0) });
+    await db.query(`UPDATE task SET state = 'in_progress'`);
+    await step(db, { role: 'task' });
+    const st = JSON.parse(readFileSync(join(root, '.guide', 'parallel-state.json'), 'utf8'));
+    expect(st.researchCheck.outcome).toBe(`filed ${st.researchTask}`);
+    const [rows] = await db.query<[{ summary: string }[]]>('SELECT summary FROM type::record($id)', { id: st.researchTask });
+    expect(rows[0]?.summary).toMatch(/parallel lanes/);
+    await step(db, { role: 'task' });
+    expect(JSON.parse(readFileSync(join(root, '.guide', 'parallel-state.json'), 'utf8')).researchCheck.outcome).toMatch(/^research live task:/);
   }, 60_000);
 });

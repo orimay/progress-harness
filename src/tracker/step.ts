@@ -15952,7 +15952,6 @@ const NEXT_DISPATCHABLE: EffectiveTaskState[] = ['in_progress', 'open', 'feedbac
  */
 async function runNext(db: Surreal, state: StepState): Promise<number> {
   const lane = state.role ? { role: state.role } : {};
-  await ensureParallelResearch(db, stepProjectRoot());
   // The LIVE rows — every candidate this page can possibly serve, and the only rows its none-line
   // counts (`effectiveState` passes `done`/`archived` straight through, so a terminal row is never
   // `blocked` or `questions`). The filter is spelled positively because `!=` cannot use the
@@ -16234,7 +16233,6 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
   if (active && !hasOpenQuestion(active)) {
     return renderWorkPage(db, active, state, lane);
   }
-  await ensureParallelResearch(db, stepProjectRoot());
   const next = await nextLeaf(db);
   if (next) {
     const sid = shortId(next.id);
@@ -19048,6 +19046,9 @@ export async function runStep(
   if (state.message !== undefined) state.message = state.message.replace(/^(message|msg):/, '');
 
   const page = state.page;
+  // Every work-handing call checks it: a worker that always holds a task never reaches the router's
+  // lower branches, so the check sat there unrun.
+  if (page === undefined || page === 'next' || page === 'work') await ensureParallelResearch(db, stepProjectRoot());
   // A request that ASKS FOR HELP gets help, whatever it named as its page. `help` is not a page,
   // so `{"page":"help","help":"note"}` — the natural probe after a refusal — used to fall into the
   // unknown-page guard below and answer with the 42-page list, which reads as if help does not

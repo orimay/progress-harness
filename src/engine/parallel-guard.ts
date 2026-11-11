@@ -17,6 +17,8 @@ export interface ParallelState {
   repairTask?: string;
   /** Research task the router filed to decide whether parallel can work here. */
   researchTask?: string;
+  /** Last router check for the research task: when, and what it decided. */
+  researchCheck?: { at: string; outcome: string };
   evidence?: string;
   impossible?: { reason: string; recipe: string; projectKey: string };
   history: { at: string; reason: string; recipe: IsolationRecipe }[];
@@ -127,6 +129,11 @@ export function tryRepair(
     setupCostAt: new Date().toISOString(),
   });
   return { parallel: true, retried: true };
+}
+
+/** Records what the last research check decided. */
+export function recordResearchCheck(dir: string, outcome: string): void {
+  save(dir, { ...load(dir), researchCheck: { at: new Date().toISOString(), outcome } });
 }
 
 /** Keeps the id of the research task the router filed. */
