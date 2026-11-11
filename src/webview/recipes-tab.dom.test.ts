@@ -28,6 +28,11 @@ const recipes: BoardRecipe[] = [
     op: 'lint', scope: '', version: 1, body: 'eslint .', pinned: true, reason: 'seeded',
     source: 'seed', trust: 'untrusted', lastVerified: null, history: [],
   },
+  {
+    op: 'guide:x', scope: ROOT, version: 1, pinned: false, reason: 'derived', source: 'agent', trust: 'trialled',
+    lastVerified: null, history: [],
+    body: { carveOut: false, paths: ['scripts', 'src'], steps: 'Product: the bundle. 1) Never build. 2) Drive the tests.' },
+  },
 ];
 
 const row = (op: string) => document.querySelector(`[data-recipe="${op}"]`) as HTMLElement;
@@ -52,6 +57,8 @@ describe('the Recipes tab', () => {
     expect(row('lint').textContent).toContain('untrusted');
     expect(row('lint').textContent).toContain('never verified');
     expect(row('lint').textContent).toContain('machine');
+    expect(row('test').querySelector('header')!.textContent).not.toContain('/work/a');
+    expect(row('test').querySelector('[title="/work/a"]')!.textContent).toBe('a');
     expect(row('test').querySelectorAll('[data-version]').length).toBe(2);
   });
 
@@ -61,10 +68,22 @@ describe('the Recipes tab', () => {
     expect(row('test')).not.toBeNull();
   });
 
-  it('pins and unpins', async () => {
-    await fireEvent.click(screen.getByRole('button', { name: 'Pin test' }));
+  it('shows the body as labelled fields without opening the editor', () => {
+    const card = row('guide:x');
+    expect(card.textContent).toContain('Paths');
+    expect([...card.querySelectorAll('[data-field="paths"] li')].map(l => l.textContent)).toEqual(['scripts', 'src']);
+    expect([...card.querySelectorAll('[data-field="steps"] ol li')].map(l => l.textContent)).toEqual(['Never build.', 'Drive the tests.']);
+    expect(card.querySelector('[data-field="steps"]')!.textContent).toContain('Product: the bundle.');
+    expect(card.querySelector('[data-field="carveOut"]')!.textContent).toContain('Carve out');
+    expect(card.querySelector('[data-field="carveOut"]')!.textContent).toContain('no');
+    expect(card.textContent).not.toContain('{');
+    expect(row('lint').textContent).toContain('eslint .');
+  });
+
+  it('locks and unlocks', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Lock test' }));
     expect(last()).toMatchObject({ type: 'pinRecipe', op: 'test', scope: ROOT, pinned: true });
-    await fireEvent.click(screen.getByRole('button', { name: 'Unpin lint' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Unlock lint' }));
     expect(last()).toMatchObject({ type: 'pinRecipe', op: 'lint', scope: '', pinned: false });
   });
 
@@ -76,7 +95,7 @@ describe('the Recipes tab', () => {
 
   it('edits through a trial with the probe command', async () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Edit test' }));
-    await fireEvent.update(screen.getByLabelText('Body of test'), '{"argv":["faketest"]}');
+    await fireEvent.update(screen.getByLabelText('Argv of test'), 'faketest\n\n');
     await fireEvent.update(screen.getByLabelText('Trial command for test'), 'npm  run check');
     await fireEvent.click(screen.getByRole('button', { name: 'Trial and save test' }));
     expect(last()).toMatchObject({
@@ -84,13 +103,54 @@ describe('the Recipes tab', () => {
     });
   });
 
-  it('refuses to send an edit with bad JSON or no trial command', async () => {
+  it('edits each field of an object body in its own control', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit guide:x' }));
+    await fireEvent.update(screen.getByLabelText('Steps of guide:x'), 'Just run it.');
+    await fireEvent.update(screen.getByLabelText('Paths of guide:x'), 'src\nlib');
+    await fireEvent.click(screen.getByLabelText('Carve out of guide:x'));
+    await fireEvent.update(screen.getByLabelText('Trial command for guide:x'), 'true');
+    await fireEvent.click(screen.getByRole('button', { name: 'Trial and save guide:x' }));
+    expect(last()).toMatchObject({ type: 'editRecipe', body: { carveOut: true, paths: ['src', 'lib'], steps: 'Just run it.' } });
+  });
+
+  it('edits a plain-text body as text', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit lint' }));
+    await fireEvent.update(screen.getByLabelText('Body of lint'), 'eslint src');
+    await fireEvent.update(screen.getByLabelText('Trial command for lint'), 'true');
+    await fireEvent.click(screen.getByRole('button', { name: 'Trial and save lint' }));
+    expect(last()).toMatchObject({ type: 'editRecipe', body: 'eslint src' });
+  });
+
+  it('cancel closes the editor and sends nothing', async () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Edit test' }));
-    await fireEvent.update(screen.getByLabelText('Body of test'), '{bad');
-    await fireEvent.update(screen.getByLabelText('Trial command for test'), 'true');
-    await fireEvent.click(screen.getByRole('button', { name: 'Trial and save test' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel editing test' }));
+    expect(screen.queryByLabelText('Argv of test')).toBeNull();
     expect(last().type).toBe('loadRecipes');
-    await fireEvent.update(screen.getByLabelText('Body of test'), '{}');
+  });
+
+  it('asks an agent for a change in plain words', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Change guide:x with words' }));
+    await fireEvent.update(screen.getByLabelText('What to change in guide:x'), '  also run lint first  ');
+    await fireEvent.click(screen.getByRole('button', { name: 'Send change for guide:x' }));
+    expect(last()).toMatchObject({ type: 'askRecipeChange', op: 'guide:x', scope: ROOT, words: 'also run lint first' });
+    expect(screen.queryByLabelText('What to change in guide:x')).toBeNull();
+    const status = row('guide:x').querySelector('[role="status"]')!;
+    expect(status.textContent).toContain('Sending');
+    expect(screen.queryByRole('button', { name: 'Change guide:x with words' })).toBeNull();
+  });
+
+  it('sends no change request with empty words, and cancel closes it', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Change guide:x with words' }));
+    await fireEvent.update(screen.getByLabelText('What to change in guide:x'), '   ');
+    await fireEvent.click(screen.getByRole('button', { name: 'Send change for guide:x' }));
+    expect(last().type).toBe('loadRecipes');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel change for guide:x' }));
+    expect(screen.queryByLabelText('What to change in guide:x')).toBeNull();
+    expect(last().type).toBe('loadRecipes');
+  });
+
+  it('refuses to send an edit with no trial command', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit test' }));
     await fireEvent.update(screen.getByLabelText('Trial command for test'), '   ');
     await fireEvent.click(screen.getByRole('button', { name: 'Trial and save test' }));
     expect(last().type).toBe('loadRecipes');

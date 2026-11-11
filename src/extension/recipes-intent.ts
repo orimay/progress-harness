@@ -73,3 +73,5 @@ export async function editRecipeByTrial(
   if (r.adopted) return;
   throw new Error(r.blocked ?? r.refused ?? `trial failed (exit ${r.exitCode}): ${r.output.slice(-500)}`);
 }
+
+export { RECIPE_MARKDOWN_RULE, recipeChangeRequest } from '../shared/recipe-change.ts';

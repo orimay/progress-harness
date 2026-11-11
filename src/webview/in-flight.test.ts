@@ -469,7 +469,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // Paging the answered questions: a local ref over the list already on screen, nothing is sent.
   'QuestionsTab.vue': ['turnPage(-1)', 'turnPage(1)'],
   // Opening the edit form: local, the edit reaches the host only from its submit button.
-  'RecipesTab.vue': ['startEdit(r)'],
+  'RecipesTab.vue': ['startEdit(r)', 'cancelEdit(r)', "asking[key(r)] = ''", 'cancelAsk(r)', 'openTask((pending(r) as { taskId: string }).taskId)'],
 };
 
 /**

@@ -649,6 +649,7 @@ export type WebviewIntentBody =
   /** A new body, adopted only when `probe` (argv run in a copy of the folder) passes its trial.
    *  A failed or refused trial fails the intent with its reason. Answered by `recipes`. */
   | { type: 'editRecipe'; op: string; scope: string; body: unknown; probe: string[] }
+  | { type: 'askRecipeChange'; op: string; scope: string; words: string }
   /** The activity feed wants the latest automatic recipe revisions. Answered by `autoRevisions`. */
   | { type: 'loadAutoRevisions' }
   /** The board wants every queued slow check (live and lately settled). Answered by `slowChecks`. */

@@ -364,3 +364,35 @@ export async function recipesElsewhere(db: Surreal, op: string, folder: string):
   );
   return rows;
 }
+
+/**
+ * Scopes are absolute folders, so a moved project would lose its recipes. The store remembers the
+ * folder it was opened from; when that changes, every scope at or under the old folder is
+ * rewritten to the new one. Runs on every connect: one row read when nothing moved.
+ */
+export async function rehomeRecipes(db: Surreal, root: string): Promise<void> {
+  await ensureTables(db);
+  await db.query('DEFINE TABLE IF NOT EXISTS recipe_root SCHEMALESS; DEFINE TABLE IF NOT EXISTS recipe_trial SCHEMALESS; DEFINE TABLE IF NOT EXISTS recipe_proposal SCHEMALESS');
+  const id = new RecordId('recipe_root', 'current');
+  const [[seen]] = await db.query<[{ path: string }[]]>('SELECT path FROM $id', { id });
+  if (seen?.path === root) return;
+  if (seen) {
+    const old = seen.path;
+    const moved = (s: string) => root + s.slice(old.length);
+    const under = 'string::starts_with(scope, $prefix) OR scope = $old';
+    const args = { old, prefix: `${old}/` };
+    for (const table of ['recipe', 'recipe_version'] as const) {
+      const [rows] = await db.query<[Record<string, unknown>[]]>(`SELECT * FROM type::table($table) WHERE ${under}`, { ...args, table });
+      for (const { id: was, ...row } of rows) {
+        const scope = moved(row.scope as string);
+        const key = [scope, ...((was as RecordId).id as unknown[]).slice(1)];
+        await db.query('BEGIN; CREATE $to CONTENT $row; DELETE $was; COMMIT;', {
+          to: new RecordId(table, key), row: { ...row, scope }, was,
+        });
+      }
+    }
+    for (const table of ['recipe_trial', 'recipe_proposal'])
+      await db.query(`UPDATE type::table($table) SET scope = $root + string::slice(scope, string::len($old)) WHERE ${under}`, { ...args, table, root });
+  }
+  await db.query('UPSERT $id SET path = $root', { id, root });
+}

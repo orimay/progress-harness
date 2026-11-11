@@ -18,6 +18,7 @@ import {
   recipeStale,
   sourceFingerprint,
   resolveRecipe,
+  rehomeRecipes,
   reviseRecipe,
 } from './store.ts';
 
@@ -214,5 +215,24 @@ describe('staleness', () => {
     expect(sourceFingerprint(dir, ['lock', 'missing'], ['tool 2'])).not.toBe(a);
     writeFileSync(join(dir, 'lock'), 'b');
     expect(sourceFingerprint(dir, ['lock', 'missing'], ['tool 1'])).not.toBe(a);
+  });
+});
+
+describe('folder move', () => {
+  it('a moved project keeps its recipes, versions and trials', async () => {
+    await rehomeRecipes(db, '/old/p');
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/old/p', body: 'p', expect: 0, ...human });
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/old/p/sub', body: 'sub', expect: 0, ...human });
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/old/px', body: 'other', expect: 0, ...human });
+    await db.query("CREATE recipe_trial CONTENT { op: 'fakeTool', scope: '/old/p', adopted: true, at: time::now() }");
+    await rehomeRecipes(db, '/new/p');
+    expect((await resolveRecipe(db, 'fakeTool', '/new/p'))?.body).toBe('p');
+    expect((await resolveRecipe(db, 'fakeTool', '/new/p/sub'))?.body).toBe('sub');
+    expect(await resolveRecipe(db, 'fakeTool', '/old/p')).toBeNull();
+    expect((await resolveRecipe(db, 'fakeTool', '/old/px'))?.body).toBe('other');
+    expect((await recipeHistory(db, 'fakeTool', '/new/p')).length).toBe(1);
+    const [trials] = await db.query<[unknown[]]>("SELECT * FROM recipe_trial WHERE scope = '/new/p'");
+    expect(trials.length).toBe(1);
+    expect((await reviseRecipe(db, { op: 'fakeTool', scope: '/new/p', body: 'p2', expect: 1, ...human }))).toEqual({ version: 2 });
   });
 });

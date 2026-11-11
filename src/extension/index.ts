@@ -349,7 +349,7 @@ import { loadHold, readLoad } from './load-gate.ts';
 import { recordedSession } from './worker-sessions.ts';
 import { TaskRuns, type TaskRun } from './task-runs.ts';
 import type { Surreal } from 'surrealdb';
-import { editRecipeByTrial, readAutoRevisions, readRecipes, revertRecipeTo, setRecipePin } from './recipes-intent.ts';
+import { editRecipeByTrial, recipeChangeRequest, readAutoRevisions, readRecipes, revertRecipeTo, setRecipePin } from './recipes-intent.ts';
 
 /** The single webview board. Only one at a time; reusing a panel avoids a fresh Vue boot each open. */
 let panel: undefined | vscode.WebviewPanel;
@@ -1628,6 +1628,9 @@ async function runIntent(
     case 'editRecipe':
       return recipeChange(sender, `you edited recipe ${msg.op}; its trial passed`, db =>
         editRecipeByTrial(db, projectRootDir(), msg.op, msg.scope, msg.body, msg.probe));
+    case 'askRecipeChange':
+      // Filed like words typed in the add-task box: triage turns it into a task, a worker revises.
+      return fileCapture(projectRootDir(), recipeChangeRequest(msg.op, msg.scope, msg.words), []).then(queueSnapshotPush);
     case 'addGuidance':
       return addGuidance(s, msg.text, msg.scope, msg.agentPlaces === true).then(queueSnapshotPush);
     case 'removeGuidance':

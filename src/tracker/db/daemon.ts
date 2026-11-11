@@ -1592,6 +1592,8 @@ export async function connectDb(root: string): Promise<Surreal> {
   // runs on every connect rather than once, because "once" would need a marker of its own and the
   // work is a single readdir of a folder that is, after the first pass, empty of them.
   await migrateLegacyStateFiles(db, root).catch(() => 0);
+  // A moved project folder keeps its recipes (recipes/store.ts).
+  await (await import('../recipes/store.ts')).rehomeRecipes(db, root);
 
   return db;
 }

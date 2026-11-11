@@ -137,6 +137,7 @@ export const GUIDE_HOW =
   'Body: {"paths":["<folder>",…],"steps":"<guide>"} (+"carveOut":true, rare). One guide may own unrelated folders. Nested folder joins parent.\n' +
   'STEPS MUST SAY: 1) start product on throwaway state (cmd, port, seed data, env); 2) drive it like user (where to click/type/call); 3) where outcome shows + how to read it; ' +
   '4) pass vs fail look; 5) traps met (cache, stale build, second instance, timing); 6) user seat out of reach → fallback: walk each user story through code paths it takes, check each edge case has test mocking only outer boundaries. ' +
+  'STEPS FORMAT: Markdown person reads easily: one short lead line, then numbered list "1." one step per line, sub-bullets for detail, backticks for commands and paths. Never one long line of "1) 2)".\n' +
   'Write so fresh agent with zero context succeeds first try. Concrete commands, paths, expected output. No vague "verify it works".\n' +
   'BEFORE ANY CHANGE: read EVERY guide here. Then settle whole set — extend, merge, split, new, retire, any mix — until each product has one guide and nothing known is lost (move content before retiring its holder).\n' +
   'NEW: {"page":"learn","op":"guide:<product>","recipe":{"paths":[…],"steps":"…"},"reason":"<what you found>","trial":["<argv proving start/drive works>"]}\n' +
