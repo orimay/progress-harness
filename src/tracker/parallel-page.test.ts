@@ -48,14 +48,14 @@ describe('parallel page via CLI', () => {
   it('reads off with a recipe whose self-test fails, and repair keeps it off', () => {
     const dir = project(COPY_ONLY);
     expect(step(dir, {}).out).toContain('parallel: off');
-    const r = step(dir, { repair: true, project: 'p1' });
+    const r = step(dir, { repair: true });
     expect(r.status).not.toBe(0);
     expect(step(dir, {}).out).toContain('parallel: off');
   }, T);
 
   it('a passing self-test switches on and stores setup cost', () => {
     const dir = project(PASSING);
-    expect(step(dir, { repair: true, project: 'p1' }).status).toBe(0);
+    expect(step(dir, { repair: true }).status).toBe(0);
     const read = step(dir, {}).out;
     expect(read).toContain('parallel: on');
     expect(read).toMatch(/setup cost per space: \d+(\.\d+)? ms/);
@@ -83,7 +83,7 @@ describe('parallel page via CLI', () => {
 
   it('an impossible-verdict is stored and shown by the mode read', () => {
     const dir = project(COPY_ONLY);
-    expect(step(dir, { impossible: 'store allows one writer only', project: 'p1' }).status).toBe(0);
+    expect(step(dir, { impossible: 'store allows one writer only' }).status).toBe(0);
     const read = step(dir, {}).out;
     expect(read).toContain('parallel: off');
     expect(read).toContain('impossible here: store allows one writer only');

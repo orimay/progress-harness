@@ -118,7 +118,7 @@ describe('broken hand-back under the running supervisor', () => {
 
   it('repair page: passing self-test switches parallel back on', async () => {
     const dir = await brokenHandBack();
-    const r = await page(dir, { repair: true, project: 'p1' });
+    const r = await page(dir, { repair: true });
     expect(r.code).toBe(0);
     expect((await page(dir, {})).out).toMatch(/^parallel: on/);
     expect(parallelBlocks(dir).length).toBe(2);
@@ -127,23 +127,24 @@ describe('broken hand-back under the running supervisor', () => {
   it('impossible verdict is shown and not retried until recipe or project changes', async () => {
     const dir = await brokenHandBack();
     expect(
-      (await page(dir, { impossible: 'shared store cannot be copied', project: 'p1' })).code,
+      (await page(dir, { impossible: 'shared store cannot be copied' })).code,
     ).toBe(0);
     expect((await page(dir, {})).out).toContain('impossible here: shared store cannot be copied');
     expect(parallelBlocks(dir).join('\n')).toContain('shared store cannot be copied');
-    const held = await page(dir, { repair: true, project: 'p1' });
+    const held = await page(dir, { repair: true });
     expect([held.code, held.out]).toEqual([1, expect.stringContaining('not retried')]);
     expect((await page(dir, {})).out).toMatch(/^parallel: off/);
     // Project changed: retried, passes.
-    expect((await page(dir, { repair: true, project: 'p2' })).code).toBe(0);
+    writeFileSync(join(dir, 'package.json'), '{}');
+    expect((await page(dir, { repair: true })).code).toBe(0);
   });
 
   it('a recipe change lifts the verdict', async () => {
     const dir = await brokenHandBack();
-    await page(dir, { impossible: 'no way', project: 'p1' });
+    await page(dir, { impossible: 'no way' });
     expect((await page(dir, { recipe: PASSING, reason: 'drop lock check' })).code).toBe(0);
     expect((await page(dir, {})).out).not.toContain('impossible here');
-    expect((await page(dir, { repair: true, project: 'p1' })).code).toBe(0);
+    expect((await page(dir, { repair: true })).code).toBe(0);
   });
 });
 

@@ -2,10 +2,11 @@
  * Parallel guard: what happens after a hand-back (`contribute`) breaks for a reason that is not a
  * conflict. Parallel goes off and one repair task is filed with the evidence. Repair either passes
  * the recipe self-test (parallel back on) or ends in an impossible-verdict, which is shown and not
- * retried until the recipe or the project (caller's key) changes. Recipe edits must pass self-test;
+ * retried until the recipe or the project (`projectKey`) changes. Recipe edits must pass self-test;
  * an applied one keeps its reason in history. State lives at `STATE_PATH`.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type IsolationRecipe, RECIPE_PATH, selfTest } from './isolation-recipe.ts';
 
@@ -29,6 +30,21 @@ const recipeText = (dir: string): string => {
   return existsSync(f) ? readFileSync(f, 'utf8') : '';
 };
 
+/**
+ * Fingerprint of the project a verdict was judged on: top-level entry names plus top-level file
+ * contents (manifests, configs). Dot entries are skipped, so tracker state never moves it.
+ */
+export function projectKey(dir: string): string {
+  const h = createHash('sha256');
+  for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (e.name.startsWith('.')) continue;
+    h.update(`${e.name}\0`);
+    if (e.isFile()) h.update(readFileSync(join(dir, e.name)));
+    h.update('\0');
+  }
+  return h.digest('hex');
+}
+
 function load(dir: string): ParallelState {
   const f = join(dir, STATE_PATH);
   if (!existsSync(f)) return { parallel: true, history: [] };
@@ -42,20 +58,18 @@ function save(dir: string, s: ParallelState): void {
 }
 
 /** Verdict still holds only while recipe and project are what it was judged on. */
-function liveImpossible(dir: string, s: ParallelState, projectKey?: string): string | undefined {
+function liveImpossible(dir: string, s: ParallelState): string | undefined {
   const v = s.impossible;
-  if (!v || v.recipe !== recipeText(dir)) return undefined;
-  if (projectKey !== undefined && v.projectKey !== projectKey) return undefined;
+  if (!v || v.recipe !== recipeText(dir) || v.projectKey !== projectKey(dir)) return undefined;
   return v.reason;
 }
 
 export function parallelStatus(
   dir: string,
-  projectKey?: string,
 ): Omit<ParallelState, 'impossible'> & { impossible?: string } {
   const s = load(dir);
   const { impossible: _, ...rest } = s;
-  const v = liveImpossible(dir, s, projectKey);
+  const v = liveImpossible(dir, s);
   return v === undefined ? rest : { ...rest, impossible: v };
 }
 
@@ -93,10 +107,9 @@ export function reportHandBackFailure(
 /** Runs self-test unless a live impossible-verdict holds. */
 export function tryRepair(
   dir: string,
-  projectKey: string,
 ): { parallel: boolean; retried: boolean; impossible?: string; failure?: string } {
   const s = load(dir);
-  const held = liveImpossible(dir, s, projectKey);
+  const held = liveImpossible(dir, s);
   if (held !== undefined) return { parallel: s.parallel, retried: false, impossible: held };
   let recipe: IsolationRecipe;
   try {
@@ -125,7 +138,6 @@ export function recordResearchTask(dir: string, id: string): void {
 export function recordImpossible(
   dir: string,
   reason: string,
-  projectKey: string,
   tried?: IsolationRecipe,
 ): void {
   if (tried !== undefined) {
@@ -140,7 +152,7 @@ export function recordImpossible(
       reason: `impossible: ${reason}`,
       recipe: tried,
     });
-  s.impossible = { reason, recipe: recipeText(dir), projectKey };
+  s.impossible = { reason, recipe: recipeText(dir), projectKey: projectKey(dir) };
   save(dir, s);
 }
 

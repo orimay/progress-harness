@@ -55,7 +55,7 @@ describe('parallel research step', () => {
   it('ends with mode on when the recipe passes', async () => {
     await step(db, { page: 'next' });
     expect((await step(db, { page: 'parallel', recipe: PASSING, reason: 'copy spaces work here' })).code).toBe(0);
-    expect((await step(db, { page: 'parallel', repair: true, project: 'p' })).code).toBe(0);
+    expect((await step(db, { page: 'parallel', repair: true })).code).toBe(0);
     expect((await step(db, { page: 'parallel' })).out).toContain('parallel: on');
     expect(existsSync(recipeFile(root))).toBe(true);
   }, 60_000);
@@ -64,7 +64,7 @@ describe('parallel research step', () => {
     const pick = await step(db, { page: 'next' });
     const id = /"task":"([^"]+)"/.exec(pick.out)?.[1];
     expect(id).toBeTruthy();
-    const r = await step(db, { page: 'parallel', impossible: 'hand-backs overwrite each other', recipe: COPY_ONLY, project: 'p' });
+    const r = await step(db, { page: 'parallel', impossible: 'hand-backs overwrite each other', recipe: COPY_ONLY });
     expect(r.code).toBe(0);
     expect(JSON.parse(readFileSync(recipeFile(root), 'utf8')).contribute).toBe(COPY_ONLY.contribute);
     expect((await step(db, { page: 'parallel' })).out).toContain('impossible here: hand-backs overwrite each other');

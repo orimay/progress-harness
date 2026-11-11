@@ -14,19 +14,16 @@ export interface ParallelPageInput {
   impossible?: string;
   recipe?: unknown;
   reason?: string;
-  /** What the verdict was judged on; a different one later lets the self-test run again. */
-  project?: string;
 }
 
 export const PARALLEL_HELP =
   'PARALLEL = task lanes in own spaces, made and handed back by isolation recipe. Broken hand-back switches it off and files repair task.\n' +
   'READ: {"page":"parallel"} → on/off, evidence, repair task, impossible-verdict, recipe history.\n' +
-  'REPAIR: {"page":"parallel","repair":true,"project":"<what you judged>"} → runs recipe self-test; pass = parallel on.\n' +
-  'IMPOSSIBLE: {"page":"parallel","impossible":"<why>","project":"<what you judged>","recipe":<recipe you tried>} → tried recipe kept, verdict shown, self-test not retried until recipe or project changes.\n' +
+  'REPAIR: {"page":"parallel","repair":true} → runs recipe self-test; pass = parallel on.\n' +
+  'IMPOSSIBLE: {"page":"parallel","impossible":"<why>","recipe":<recipe you tried>} → tried recipe kept, verdict shown, self-test not retried until recipe or project changes.\n' +
   'EDIT: {"page":"parallel","recipe":<body>,"reason":"<why>"} → applied only when its self-test passes; reason kept in history.';
 
 export function runParallelPage(root: string, s: ParallelPageInput): number {
-  const project = s.project ?? '';
   if (s.recipe !== undefined && s.impossible === undefined) {
     if (!s.reason?.trim()) return fail('"reason" missing: every recipe edit records why.');
     const r = editRecipe(root, s.recipe as IsolationRecipe, s.reason.trim());
@@ -36,20 +33,20 @@ export function runParallelPage(root: string, s: ParallelPageInput): number {
   }
   if (s.impossible !== undefined) {
     if (!s.impossible.trim()) return fail('"impossible" needs the reason parallel cannot work here.');
-    recordImpossible(root, s.impossible.trim(), project, s.recipe as IsolationRecipe | undefined);
+    recordImpossible(root, s.impossible.trim(), s.recipe as IsolationRecipe | undefined);
     console.log('✓ impossible-verdict recorded; self-test is not retried until recipe or project changes.');
     return 0;
   }
   if (s.repair) {
-    const r = tryRepair(root, project);
+    const r = tryRepair(root);
     if (!r.retried) return fail(`not retried: impossible-verdict holds — ${r.impossible}`);
     if (r.failure) return fail(`self-test failed, parallel stays off — ${r.failure}`);
     console.log('✓ self-test passed: parallel is on.');
     return 0;
   }
-  const st = parallelStatus(root, s.project);
+  const st = parallelStatus(root);
   const recipe = loadRecipe(root);
-  const on = parallelOn(root, s.project);
+  const on = parallelOn(root);
   const lines = [`parallel: ${on ? 'on' : 'off'}`];
   if (typeof recipe === 'string') lines.push(`recipe: ${recipe}`);
   if (st.setupCostMs !== undefined) lines.push(`setup cost per space: ${Math.round(st.setupCostMs)} ms (measured ${st.setupCostAt})`);
@@ -62,8 +59,8 @@ export function runParallelPage(root: string, s: ParallelPageInput): number {
 }
 
 /** On only after a passing self-test on a readable recipe; guard off or verdict keeps it off. */
-function parallelOn(root: string, project?: string): boolean {
-  const st = parallelStatus(root, project);
+function parallelOn(root: string): boolean {
+  const st = parallelStatus(root);
   return st.parallel && !st.impossible && typeof loadRecipe(root) !== 'string' && st.setupCostMs !== undefined;
 }
 

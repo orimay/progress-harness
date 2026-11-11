@@ -96,7 +96,7 @@ describe('hand-back failure', () => {
 
   it('repair with a passing self-test switches parallel back on', async () => {
     const { dir } = await injectHandBackFailure();
-    const r = tryRepair(dir, 'p1');
+    const r = tryRepair(dir);
     expect(r.parallel).toBe(true);
     expect(parallelStatus(dir).repairTask).toBeUndefined();
     expect(laneCapacity(dir, 4).lanes).toBe(4);
@@ -106,7 +106,7 @@ describe('hand-back failure', () => {
     const { dir } = await injectHandBackFailure();
     writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(COPY_ONLY));
     recordSetupCost(dir, 1);
-    expect(tryRepair(dir, 'p1').parallel).toBe(false);
+    expect(tryRepair(dir).parallel).toBe(false);
     expect(laneCapacity(dir, 4).lanes).toBe(1);
   });
 });
@@ -114,21 +114,24 @@ describe('hand-back failure', () => {
 describe('impossible verdict', () => {
   it('is shown and not retried until the project or the recipe changes', async () => {
     const { dir } = await injectHandBackFailure();
-    recordImpossible(dir, 'store cannot be shared by two spaces', 'p1');
-    expect(parallelStatus(dir, 'p1').impossible).toBe('store cannot be shared by two spaces');
-    const held = tryRepair(dir, 'p1');
+    recordImpossible(dir, 'store cannot be shared by two spaces');
+    expect(parallelStatus(dir).impossible).toBe('store cannot be shared by two spaces');
+    const held = tryRepair(dir);
     expect(held.retried).toBe(false);
     expect(held.parallel).toBe(false);
     expect(held.impossible).toBe('store cannot be shared by two spaces');
-    // project changed: verdict no longer holds, repair runs again
-    const moved = tryRepair(dir, 'p2');
+    // project changed: verdict no longer holds anywhere, repair runs again
+    writeFileSync(join(dir, 'package.json'), '{}');
+    expect(parallelStatus(dir).impossible).toBeUndefined();
+    expect(laneCapacity(dir, 4).failure ?? '').not.toContain('store cannot');
+    const moved = tryRepair(dir);
     expect(moved.retried).toBe(true);
     expect(moved.parallel).toBe(true);
   });
 
   it('holds lanes at 1 while it stands, even over a recipe that passes self-test', () => {
     const dir = project(PASSING);
-    recordImpossible(dir, 'store cannot be shared by two spaces', 'p1', PASSING);
+    recordImpossible(dir, 'store cannot be shared by two spaces', PASSING);
     const cap = laneCapacity(dir, 3);
     expect(cap.lanes).toBe(1);
     expect(cap.failure).toContain('store cannot be shared by two spaces');
@@ -136,7 +139,7 @@ describe('impossible verdict', () => {
 
   it('keeps the recipe it was judged on in history, with the reason', () => {
     const dir = project(PASSING);
-    recordImpossible(dir, 'store cannot be shared by two spaces', 'p1', PASSING);
+    recordImpossible(dir, 'store cannot be shared by two spaces', PASSING);
     expect(parallelStatus(dir).history.at(-1)).toMatchObject({
       reason: 'impossible: store cannot be shared by two spaces',
       recipe: PASSING,
@@ -145,10 +148,10 @@ describe('impossible verdict', () => {
 
   it('a recipe change lifts the verdict', async () => {
     const { dir } = await injectHandBackFailure();
-    recordImpossible(dir, 'nope', 'p1');
+    recordImpossible(dir, 'nope');
     expect(editRecipe(dir, PASSING, 'drop the lock probe').ok).toBe(true);
-    expect(parallelStatus(dir, 'p1').impossible).toBeUndefined();
-    expect(tryRepair(dir, 'p1').retried).toBe(true);
+    expect(parallelStatus(dir).impossible).toBeUndefined();
+    expect(tryRepair(dir).retried).toBe(true);
   });
 });
 
