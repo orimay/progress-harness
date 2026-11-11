@@ -1,5 +1,5 @@
 import type { Surreal } from 'surrealdb';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,10 @@ import { runStep } from './step.ts';
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-ac-acceptance-root-'));
+for (const f of ['src/lane.ts', 'src/lane.test.ts', 'docs/lane.md', 'tools/sweep.ts']) {
+  mkdirSync(join(ROOT, f, '..'), { recursive: true });
+  writeFileSync(join(ROOT, f), '');
+}
 const CHECK = 'node -e "process.exit(0)"';
 const WIRED = 'src/extension/index.ts activate → code under test';
 const REQUEST = 'the user asked for one landed change at a time; ran the lane and saw exactly that';
@@ -197,6 +201,27 @@ describe('the validator accepts each criterion from the user seat', () => {
     expect(r.out).not.toContain('lane.test.ts');
     expect(r.out).not.toContain('docs/lane.md');
     expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  it('keeps only the files of the last send, not those of a refused one', async () => {
+    const refused = await complete({
+      acChecks: [entry(1)],
+      check: 'node -e "process.exit(1)"',
+      files: ['src/lane.ts', 'tools/sweep.ts'],
+    });
+    expect(await stateOf(db, task.id)).not.toBe('validating');
+    expect(refused.code).not.toBe(0);
+    await complete({ acChecks: [entry(1)], files: ['src/lane.ts'] });
+    expect(await stateOf(db, task.id)).toBe('validating');
+    const r = await complete({ acChecks: [entry(1, ran)], request: REQUEST, guides: [] });
+    expect(r.out).toContain('src/lane.ts → "lane"');
+    expect(r.out).not.toContain('tools/sweep.ts');
+  });
+
+  it('refuses a file that is neither in the tree nor changed since claim', async () => {
+    const r = await complete({ acChecks: [entry(1)], files: ['src/lane.ts', 'nope/ghost.ts'] });
+    expect(r.out).toContain('nope/ghost.ts');
+    expect(await stateOf(db, task.id)).not.toBe('validating');
   });
 
   it('refuses a guide name that does not exist', async () => {

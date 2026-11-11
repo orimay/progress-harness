@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
 import { type Static, Type } from 'typebox';
 import { Value } from 'typebox/value';
@@ -8298,11 +8299,24 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       );
     }
-    const files = normalizeFiles(stepProjectRoot(), [...(task.files ?? []), ...state.files]);
-    if (files.length > (task.files ?? []).length) {
-      await updateTaskFields(db, task.id, { files });
-      task.files = files;
+    // Each send's list replaces the last one: a refused send's extra paths must not stick, and a
+    // path neither in the tree nor changed since claim (deleted) is a typo, refused here.
+    const root = stepProjectRoot();
+    const files = normalizeFiles(root, state.files);
+    const changed = new Set(changedSince(root, task.id.toString()) ?? []);
+    const ghosts = files.filter(f => !existsSync(join(root, f)) && !changed.has(f));
+    if (ghosts.length > 0) {
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: "files" names paths not in the tree and not changed since claim:\n${ghosts
+          .map(f => `  ${f}`)
+          .join('\n')}`,
+        'Re-send "files" with only paths this task changed (a deleted file counts only if it existed at claim).',
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
     }
+    await updateTaskFields(db, task.id, { files });
+    task.files = files;
   }
   // ─── A validator's "flake" needs a recorded reason ─────────────────────────────────────────
   // Measured 2026-10-03 (msg 6iav0l36): a validator saw a test fail, could not reproduce it, and
