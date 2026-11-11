@@ -61,13 +61,16 @@ describe('heavy checks share one machine-wide slot', () => {
     const runs = readFileSync(join(slots, 'runs.jsonl'), 'utf8')
       .trim()
       .split('\n')
-      .map(l => JSON.parse(l) as { slots: number; waitMs: number; ms: number; exitCode: number; timedOut: boolean });
+      .map(l => JSON.parse(l) as { slots: number; waitMs: number; ms: number; exitCode: number; timedOut: boolean; load: number; cores: number });
     expect(runs).toHaveLength(2);
     for (const r of runs) {
       expect(r.slots).toBe(1);
       expect(r.ms).toBeGreaterThanOrEqual(900);
       expect(r.exitCode).toBe(0);
       expect(r.timedOut).toBe(false);
+      // how loaded the machine was when the run ended, for judging what the cap leaves the user
+      expect(r.load).toBeGreaterThanOrEqual(0);
+      expect(r.cores).toBeGreaterThan(0);
     }
     // one of the two waited for the other's whole run
     expect(Math.max(...runs.map(r => r.waitMs))).toBeGreaterThanOrEqual(800);

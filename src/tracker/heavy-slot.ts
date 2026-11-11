@@ -1,5 +1,5 @@
 import { appendFileSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { availableParallelism, homedir, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from '../shared/low-priority.ts';
 import { parseBranches } from './gate.ts';
@@ -126,15 +126,16 @@ export function takeHeavySlot(maxWaitMs = Number.POSITIVE_INFINITY): (() => void
 
 /**
  * HISTORY FOR JUDGING THE CAP (task lcnereom, user 2026-11-11: measure from real runs, never a
- * staged load). One JSON line per heavy run: slot wait, run time, outcome, cap in force. A lost
- * line costs one sample, never a check.
+ * staged load). One JSON line per heavy run: slot wait, run time, outcome, cap in force, and the
+ * 1-minute load average against core count as the run ends, since the cap exists to leave the
+ * machine usable for the user. A lost line costs one sample, never a check.
  */
 export function logHeavyRun(run: { cmd: string; waitMs: number; ms: number; exitCode: number; timedOut: boolean }): void {
   try {
     mkdirSync(slotDir(), { recursive: true });
     appendFileSync(
       join(slotDir(), 'runs.jsonl'),
-      `${JSON.stringify({ at: new Date().toISOString(), slots: heavySlots(), ...run, cmd: run.cmd.slice(0, 200) })}\n`,
+      `${JSON.stringify({ at: new Date().toISOString(), slots: heavySlots(), load: loadavg()[0], cores: availableParallelism(), ...run, cmd: run.cmd.slice(0, 200) })}\n`,
     );
   } catch {
     // See above.
