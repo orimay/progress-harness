@@ -35,6 +35,10 @@ export const PROBE = [
   '  stuck = true;',
   "  try { process.kill(-c.pid, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch {} }",
   '}, Math.min(1000, Math.max(100, o.flatMs / 5)));',
+  // Nothing outlives the check: leftovers die with the shell, the whole group with the probe.
+  "const killGroup = () => { try { process.kill(-c.pid, 'SIGKILL'); } catch {} };",
+  "c.on('exit', killGroup);",
+  "for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { killGroup(); process.exit(143); });",
   "c.on('error', e => { process.stderr.write(String(e && e.message)); process.exitCode = 127; });",
   "c.on('close', (code, sig) => {",
   '  clearInterval(t); if (w) w.close();',
