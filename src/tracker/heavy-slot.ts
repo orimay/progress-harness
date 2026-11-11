@@ -1,4 +1,4 @@
-import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from '../shared/low-priority.ts';
@@ -12,8 +12,16 @@ import { activeRecipes } from './checkspace.ts';
  * cores). Every folder's checks run through the one installed guide bundle, so a lock file under
  * the home dir is shared by all of them. Cap starts at 1 (spec w50d6ivb). A light check (grep,
  * ls) never queues.
+ *
+ * `GUIDE_HEAVY_SLOTS` sets the cap (0 = uncapped), so `runs.jsonl` can gather history under each
+ * setting during normal work (task lcnereom).
  */
-export const HEAVY_SLOTS = 1;
+const DEFAULT_HEAVY_SLOTS = 1;
+export function heavySlots(): number {
+  const env = process.env.GUIDE_HEAVY_SLOTS;
+  const n = env === undefined || env === '' ? Number.NaN : Number(env);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_HEAVY_SLOTS;
+}
 
 export function isHeavyCheck(cmd: string): boolean {
   const { testRunners, heavyTools, packageManagers, heavySubcommands } = activeRecipes();
@@ -49,7 +57,7 @@ function ownerAlive(lock: string): boolean {
 }
 
 function tryClaim(dir: string): string | null {
-  for (let i = 0; i < HEAVY_SLOTS; i++) {
+  for (let i = 0; i < heavySlots(); i++) {
     const lock = join(dir, `slot-${i}.lock`);
     if (!ownerAlive(lock)) rmSync(lock, { force: true });
     // Pid written first, then linked in: `link` fails if the lock exists, and a reader never sees
@@ -94,7 +102,7 @@ export function heavySlotHolder(): string {
  */
 export function takeHeavySlot(maxWaitMs = Number.POSITIVE_INFINITY): (() => void) | null {
   // A heavy check whose own tests run checks (this repo's suite does) would wait on itself forever.
-  if (process.env.GUIDE_HEAVY_SLOT_HELD) return () => {};
+  if (process.env.GUIDE_HEAVY_SLOT_HELD || heavySlots() === 0) return () => {};
   const dir = slotDir();
   try {
     mkdirSync(dir, { recursive: true });
@@ -114,4 +122,21 @@ export function takeHeavySlot(maxWaitMs = Number.POSITIVE_INFINITY): (() => void
     delete process.env.GUIDE_HEAVY_SLOT_HELD;
     rmSync(held, { force: true });
   };
+}
+
+/**
+ * HISTORY FOR JUDGING THE CAP (task lcnereom, user 2026-11-11: measure from real runs, never a
+ * staged load). One JSON line per heavy run: slot wait, run time, outcome, cap in force. A lost
+ * line costs one sample, never a check.
+ */
+export function logHeavyRun(run: { cmd: string; waitMs: number; ms: number; exitCode: number; timedOut: boolean }): void {
+  try {
+    mkdirSync(slotDir(), { recursive: true });
+    appendFileSync(
+      join(slotDir(), 'runs.jsonl'),
+      `${JSON.stringify({ at: new Date().toISOString(), slots: heavySlots(), ...run, cmd: run.cmd.slice(0, 200) })}\n`,
+    );
+  } catch {
+    // See above.
+  }
 }

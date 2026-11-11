@@ -1,7 +1,7 @@
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import { probedSpawnSync } from './stuck-probe.ts';
 import { activeRecipes } from './checkspace.ts';
-import { heavySlotHolder, isHeavyCheck, takeHeavySlot } from './heavy-slot.ts';
+import { heavySlotHolder, isHeavyCheck, logHeavyRun, takeHeavySlot } from './heavy-slot.ts';
 
 /**
  * Completion gate — the model-proof guardrail (spec direction 2026-07-08, msg g26av6u0:
@@ -244,8 +244,12 @@ export function runCheck(
   spawn: CheckSpawn = (c, o) => probedSpawnSync(c, [], o),
   slotWaitMs?: number,
 ): CheckResult {
-  const release = isHeavyCheck(cmd) ? takeHeavySlot(slotWaitMs) : () => {};
+  const heavy = isHeavyCheck(cmd);
+  const asked = Date.now();
+  const release = heavy ? takeHeavySlot(slotWaitMs) : () => {};
+  const started = Date.now();
   if (!release) {
+    logHeavyRun({ cmd, waitMs: started - asked, ms: 0, exitCode: 124, timedOut: true });
     const output =
       `Check did not run: machine-wide heavy-check slot still held after ${Math.round((slotWaitMs ?? 0) / 1000)}s ` +
       `by ${heavySlotHolder()}. Another lane's test run holds it; re-send the same complete in a few minutes.`;
@@ -266,6 +270,7 @@ export function runCheck(
   const code = r.error && (r.error as NodeJS.ErrnoException).code;
   const timedOut = code === 'ETIMEDOUT' || code === 'ESTUCK';
   const exitCode = timedOut ? 124 : (r.status ?? 1);
+  if (heavy) logHeavyRun({ cmd, waitMs: started - asked, ms: Date.now() - started, exitCode, timedOut });
   // The exit code stays what the process really returned — only `ok` is withdrawn, so the caller
   // reports "exited 0 but ran nothing" rather than inventing a failure the command never had.
   const unreported = exitCode === 0 ? unreportedTestRun(cmd, output) : undefined;
