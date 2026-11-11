@@ -8,6 +8,7 @@ import type {
 } from './schema.ts';
 import { cosineSimilarity, embed, embeddingText } from '../embed.ts';
 import { CONTEXT_ORPHAN_COUNTER } from './context.ts';
+import { settleLaneQuestion } from './lane-questions.ts';
 import { isUnresolved, msOf, ROOT_FINDING_WHERE, shortId } from './schema.ts';
 
 /**
@@ -104,7 +105,9 @@ export const FINISHED_CHILDREN_QUERY = (ids: string): string =>
   `SELECT parent, count() AS count FROM task WHERE parent IN ${ids} AND state IN ${stateList('terminal')} GROUP BY parent`;
 
 /** `FINISHED_CHILDREN_QUERY`'s rows by `parent.toString()`. */
-export function foldFinishedChildren(rows: { parent: RecordId<'task'>; count: number }[]): Map<string, number> {
+export function foldFinishedChildren(
+  rows: { parent: RecordId<'task'>; count: number }[],
+): Map<string, number> {
   return new Map(rows.map(row => [row.parent.toString(), row.count]));
 }
 
@@ -626,7 +629,11 @@ export interface Deferral {
  * in its work log. This is how a worker waits — it returns, and the lanes pick the task up again —
  * because a worker that sleeps holds its lane and serves nothing else meanwhile.
  */
-export async function deferTask(db: Surreal, id: RecordId<'task'>, d: Deferral): Promise<TaskRecord> {
+export async function deferTask(
+  db: Surreal,
+  id: RecordId<'task'>,
+  d: Deferral,
+): Promise<TaskRecord> {
   const row = await updateTaskFields(db, id, {
     state: 'open',
     deferred_until: d.until ? new DateTime(d.until) : undefined,
@@ -637,13 +644,21 @@ export async function deferTask(db: Surreal, id: RecordId<'task'>, d: Deferral):
     .filter(Boolean)
     .join(' and ');
   const next = d.next ? ` Next: ${d.next}` : '';
-  await appendWorkLog(db, id, `[${new Date().toISOString()}] [deferred] ${when}: ${d.reason}.${next}`);
+  await appendWorkLog(
+    db,
+    id,
+    `[${new Date().toISOString()}] [deferred] ${when}: ${d.reason}.${next}`,
+  );
   return row;
 }
 
 /** Undo a deferral: the task is served again at once. */
 export async function resumeTask(db: Surreal, id: RecordId<'task'>, why: string): Promise<void> {
-  await updateTaskFields(db, id, { deferred_until: undefined, deferred_on: undefined, deferred_reason: undefined });
+  await updateTaskFields(db, id, {
+    deferred_until: undefined,
+    deferred_on: undefined,
+    deferred_reason: undefined,
+  });
   await appendWorkLog(db, id, `[${new Date().toISOString()}] resumed: ${why}`);
 }
 
@@ -1139,7 +1154,9 @@ async function plainSiblingOrder(
   anchorId: RecordId<'task'>,
 ): Promise<RecordId<'task'>[] | undefined> {
   const key = task.id.toString();
-  const unmarkedSelf = tasks.map(t => (t.id.toString() === key ? { ...t, priority: undefined } : t));
+  const unmarkedSelf = tasks.map(t =>
+    t.id.toString() === key ? { ...t, priority: undefined } : t,
+  );
   const subtree = subtreePriorities(groupByParent(unmarkedSelf));
   if (subtree.has(key) || subtree.has(anchorId.toString())) return undefined;
   const siblings = sortSiblings(await getSiblings(db, task.parent ?? null));
@@ -1649,7 +1666,12 @@ function servingRanks(byParent: Map<string, TaskRecord[]>): Map<string, number> 
  * the descendant it names.
  */
 function prunesSubtree(task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
-  return task.state === 'feedback' || outsideBlockers(task, byId).length > 0 || hasOpenQuestion(task) || isDeferred(task);
+  return (
+    task.state === 'feedback' ||
+    outsideBlockers(task, byId).length > 0 ||
+    hasOpenQuestion(task) ||
+    isDeferred(task)
+  );
 }
 
 /** `openBlockers` minus the ones inside `task`'s own subtree. */
@@ -1658,7 +1680,11 @@ function outsideBlockers(task: TaskRecord, byId?: Map<string, TaskRecord>): Reco
 }
 
 /** Whether `ref` sits below `task`, read up `ref`'s parent chain through `byId`. */
-function isDescendant(ref: RecordId<'task'>, task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
+function isDescendant(
+  ref: RecordId<'task'>,
+  task: TaskRecord,
+  byId?: Map<string, TaskRecord>,
+): boolean {
   const target = task.id.toString();
   const seen = new Set<string>();
   for (let row = byId?.get(ref.toString()); row?.parent; row = byId?.get(row.parent.toString())) {
@@ -1769,7 +1795,11 @@ export function foldNextLeaf(
 export function foldReadyNow(forest: TaskRecord[], blockers: TaskRecord[]): Set<string> {
   const ready = new Set<string>();
   const skip = (t: TaskRecord): boolean => ready.has(t.id.toString());
-  for (let leaf = foldNextLeaf(forest, blockers, skip); leaf; leaf = foldNextLeaf(forest, blockers, skip))
+  for (
+    let leaf = foldNextLeaf(forest, blockers, skip);
+    leaf;
+    leaf = foldNextLeaf(forest, blockers, skip)
+  )
     ready.add(leaf.id.toString());
   return ready;
 }
@@ -1855,12 +1885,17 @@ function holdOf(
   const known = memo.get(key);
   if (known) return known;
   const hold = ((): Hold => {
-    if (isDeferred(task) || hasOpenQuestion(task)) return { by: task, via: 'self', why: ownHoldReason(task, byId)! };
+    if (isDeferred(task) || hasOpenQuestion(task))
+      return { by: task, via: 'self', why: ownHoldReason(task, byId)! };
     const blocker = openBlockers(task, byId)[0];
     if (blocker) {
       const row = byId.get(blocker.toString());
       if (row) return { by: row, via: 'blocker', why: 'it must finish first' };
-      return { by: task, via: 'self', why: `waiting on ${shortId(blocker)}, which the board cannot see` };
+      return {
+        by: task,
+        via: 'self',
+        why: `waiting on ${shortId(blocker)}, which the board cannot see`,
+      };
     }
     for (let up = byId.get(parentKey(task)); up; up = byId.get(parentKey(up))) {
       const why = ownHoldReason(up, byId);
@@ -1870,12 +1905,22 @@ function holdOf(
     const child = pendingChildren(children)[0];
     if (child) {
       if (child.state !== 'open' || hasOpenQuestion(child)) {
-        return { by: child, via: 'subtask', why: hasOpenQuestion(child) ? 'waiting on your answer to its question' : 'parked, waiting on you' };
+        return {
+          by: child,
+          via: 'subtask',
+          why: hasOpenQuestion(child)
+            ? 'waiting on your answer to its question'
+            : 'parked, waiting on you',
+        };
       }
       const h = holdOf(child, byId, byParent, priorities, memo);
       if (h.via === 'subtask') return h;
       if (h.via === 'self') return { by: child, via: 'subtask', why: h.why };
-      return { by: child, via: 'subtask', why: `waiting on ${shortId(h.by.id)} ${h.by.summary || h.by.title}` };
+      return {
+        by: child,
+        via: 'subtask',
+        why: `waiting on ${shortId(h.by.id)} ${h.by.summary || h.by.title}`,
+      };
     }
     return { by: task, via: 'self', why: 'the router cannot reach it' };
   })();
@@ -1925,7 +1970,8 @@ export function foldServeOrder(forest: TaskRecord[], blockers: TaskRecord[]): Se
   }
   const served = new Set(order);
   const walk = (task: TaskRecord): void => {
-    for (const child of sortSiblings(byParent.get(task.id.toString()) ?? [], priorities)) walk(child);
+    for (const child of sortSiblings(byParent.get(task.id.toString()) ?? [], priorities))
+      walk(child);
     if (!served.has(task.id.toString())) order.push(task.id.toString());
   };
   for (const root of sortSiblings(byParent.get(ROOT_KEY) ?? [], priorities)) walk(root);
@@ -2808,7 +2854,11 @@ export function foldCounts(
     // The validate lane takes EVERY `validating` row (`listTasksAwaitingValidation`), children or
     // blockers regardless, so that is the bucket it sits in (msg:ighayr2oojd3jzm05h3w).
     const effective =
-      task.state === 'validating' ? 'validating' : derived === 'open' && waiting ? 'blocked' : derived;
+      task.state === 'validating'
+        ? 'validating'
+        : derived === 'open' && waiting
+          ? 'blocked'
+          : derived;
     // Guarded, not indexed blindly: an unguarded lookup buckets any row outside `TaskState` under
     // the literal key `undefined`, which then reaches the `--json` surface as `"undefined": null`
     // (NaN). An unknown state stays in `remaining` and in no bucket — exactly what it did before
@@ -3059,7 +3109,9 @@ export async function findingHome(
 ): Promise<TaskRecord | undefined> {
   const self = await getTask(db, origin);
   if (!self) return undefined;
-  const live = [self, ...(await getAncestors(db, origin)).reverse()].find(t => t.state !== 'archived');
+  const live = [self, ...(await getAncestors(db, origin)).reverse()].find(
+    t => t.state !== 'archived',
+  );
   if (live) return live;
   await setTaskState(db, self.id, 'open');
   return (await getTask(db, origin)) ?? undefined;
@@ -3862,6 +3914,8 @@ export async function answerTask(
   const updated = [...questions];
   updated[questionIndex] = { ...target, answer, answered_at: new DateTime() };
   await db.query('UPDATE $id SET questions = $questions', { id, questions: updated });
+  // A lane question sits on every task it links: one answer settles all its copies.
+  await settleLaneQuestion(db, questionId, answer, id);
   const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
   const result: AnswerTaskResult = {
     unanswered: updated.filter(isUnresolved).length,
@@ -4790,7 +4844,9 @@ export async function setTaskState(
     // Research the run spawned has nobody left to read it.
     if (before.research?.some(r => r.state === 'running')) {
       setClauses.push('research = $research');
-      params.research = before.research.map(r => (r.state === 'running' ? { ...r, state: 'abandoned' } : r));
+      params.research = before.research.map(r =>
+        r.state === 'running' ? { ...r, state: 'abandoned' } : r,
+      );
     }
   }
   if (state === 'done' && before.priority !== undefined) {
@@ -4949,7 +5005,10 @@ export async function archiveAllDone(db: Surreal): Promise<TaskRecord[]> {
   const [rows] = await db.query<[TaskRecord[]]>(
     "UPDATE task SET state = 'archived', archive_counter = 100, started_at = NONE WHERE state = 'done'",
   );
-  await stripArchivedBlockers(db, (rows ?? []).map(t => t.id));
+  await stripArchivedBlockers(
+    db,
+    (rows ?? []).map(t => t.id),
+  );
   return rows ?? [];
 }
 

@@ -5,20 +5,35 @@
  */
 import type { Surreal } from 'surrealdb';
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  RECIPE_PATH,
+  runStep,
+  selfTest,
+  type IsolationRecipe,
+} from '../engine/isolation-recipe.ts';
+import { parallelStatus, recordSetupCost } from '../engine/parallel-guard.ts';
+import { slow } from '../test-scale.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import { insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
-import { RECIPE_PATH, runStep, selfTest, type IsolationRecipe } from '../engine/isolation-recipe.ts';
-import { parallelStatus } from '../engine/parallel-guard.ts';
 import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
-import { slow } from '../test-scale.ts';
 
 const sh = promisify(execFile);
-const RECIPE: IsolationRecipe = JSON.parse(readFileSync(join(__dirname, '..', '..', 'scripts', 'parallel-e2e', 'recipe.json'), 'utf8'));
+const RECIPE: IsolationRecipe = JSON.parse(
+  readFileSync(join(__dirname, '..', '..', 'scripts', 'parallel-e2e', 'recipe.json'), 'utf8'),
+);
 const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
 const settle = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function until(cond: () => boolean, ms = slow(20_000)): Promise<void> {
@@ -44,6 +59,7 @@ function project(): string {
   writeFileSync(join(dir, 'check.sh'), 'exit 0\n');
   mkdirSync(join(dir, '.guide'), { recursive: true });
   writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(RECIPE));
+  recordSetupCost(dir, 1);
   return dir;
 }
 /** Landings so far: the recipe's hand-back appends one line per landing. */
@@ -63,11 +79,23 @@ type Work = { file: string; text: string; ms: number; blockedBy?: number };
 async function run(dir: string, work: Work[], during?: () => void) {
   const ids: unknown[] = [];
   for (const [i, w] of work.entries()) {
-    const row = await insertTask(db, { title: `e2e ${i}`, summary: `e2e ${i}`, tags: [`area-${i}`], ...(w.blockedBy !== undefined && { blocked_by: [ids[w.blockedBy] as never] }) }, NO_EMBED);
+    const row = await insertTask(
+      db,
+      {
+        title: `e2e ${i}`,
+        summary: `e2e ${i}`,
+        tags: [`area-${i}`],
+        ...(w.blockedBy !== undefined && { blocked_by: [ids[w.blockedBy] as never] }),
+      },
+      NO_EMBED,
+    );
     ids.push(row.id);
   }
   const byTitle = new Map(work.map((w, i) => [`e2e ${i}`, w]));
-  const spans = new Map<string, { start: number; end: number; cwd: string; sourceAtStart: string }>();
+  const spans = new Map<
+    string,
+    { start: number; end: number; cwd: string; sourceAtStart: string }
+  >();
   const verdicts: { text: string; cwd: string; sourceHad: string }[] = [];
   let finished = 0;
   const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
@@ -75,23 +103,40 @@ async function run(dir: string, work: Work[], during?: () => void) {
     const start = Date.now();
     const sourceAtStart = readFileSync(join(dir, w.file === 'a.txt' ? 'b.txt' : 'a.txt'), 'utf8');
     // The worker: a real process editing its own cwd, slowly.
-    await sh('sh', ['-c', `printf '%s' "$1" > "$2"; sleep "$3"`, 'w', w.text, w.file, String(w.ms / 1000)], { cwd });
+    await sh(
+      'sh',
+      ['-c', `printf '%s' "$1" > "$2"; sleep "$3"`, 'w', w.text, w.file, String(w.ms / 1000)],
+      { cwd },
+    );
     spans.set(w.text, { start, end: Date.now(), cwd: cwd!, sourceAtStart });
     await updateTaskFields(db, task.id as never, { state: 'validating' }, NO_EMBED);
     finished++;
     return TaskSpawn.worked;
   };
-  const awaitVerdict = async (task: { id: unknown; title?: string }, cwd: string): Promise<boolean> => {
+  const awaitVerdict = async (
+    task: { id: unknown; title?: string },
+    cwd: string,
+  ): Promise<boolean> => {
     const w = byTitle.get(String(task.title))!;
     verdicts.push({ text: w.text, cwd, sourceHad: readFileSync(join(dir, w.file), 'utf8') });
     await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
     return true;
   };
-  const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, awaitVerdict, projectDir: dir, lanes: 2 });
+  const sup = createTaskSupervisor({
+    connect: () => Promise.resolve(db),
+    spawn,
+    awaitVerdict,
+    projectDir: dir,
+    lanes: 2,
+  });
   sup.start();
   await until(() => {
     during?.();
-    return finished >= work.length && sup.state() === TaskState.idle && landedCount(dir) + (parallelStatus(dir).parallel ? 0 : 1) >= work.length;
+    return (
+      finished >= work.length &&
+      sup.state() === TaskState.idle &&
+      landedCount(dir) + (parallelStatus(dir).parallel ? 0 : 1) >= work.length
+    );
   }).catch(() => undefined);
   await settle(500);
   await sup.stop();
@@ -113,7 +158,10 @@ describe('parallel lanes end to end, real recipe', () => {
     ]);
     const a = r.spans.get('from A\n')!;
     const b = r.spans.get('from B\n')!;
-    const src = [readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')];
+    const src = [
+      readFileSync(join(dir, 'a.txt'), 'utf8'),
+      readFileSync(join(dir, 'b.txt'), 'utf8'),
+    ];
     const landed = landedCount(dir);
     const cost = parallelStatus(dir).setupCostMs;
     rmSync(dir, { recursive: true, force: true });
@@ -164,13 +212,17 @@ describe('parallel lanes end to end, real recipe', () => {
         { file: 'b.txt', text: 'from B\n', ms: 4000 },
       ],
       () => {
-        if (!cleared && !parallelStatus(dir).parallel) chmodSync(dir, 0o755), (cleared = true);
+        if (!cleared && !parallelStatus(dir).parallel) (chmodSync(dir, 0o755), (cleared = true));
       },
     );
     chmodSync(dir, 0o755);
     const status = parallelStatus(dir);
     const b = readFileSync(join(dir, 'b.txt'), 'utf8');
-    const repairs = (await db.query<[{ summary: string }[]]>("SELECT summary FROM task WHERE string::contains(summary, 'Repair isolation recipe')"))[0];
+    const repairs = (
+      await db.query<[{ summary: string }[]]>(
+        "SELECT summary FROM task WHERE string::contains(summary, 'Repair isolation recipe')",
+      )
+    )[0];
     rmSync(dir, { recursive: true, force: true });
     expect(r.spans.size).toBe(2);
     expect(status.parallel).toBe(false);

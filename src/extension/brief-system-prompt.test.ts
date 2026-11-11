@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Profile } from '../shared/protocol.ts';
+import { KNOWN_TOOLS, SEED } from '../tracker/recipes/seed.ts';
 import { resetAgents } from './agents.ts';
 import { type HarnessContext, runWorker } from './harness.ts';
-import { KNOWN_TOOLS, SEED } from '../tracker/recipes/seed.ts';
 
 /**
  * THE BRIEF'S STANDING RULES RIDE THE SYSTEM PROMPT, THE TASK RIDES THE PROMPT. MEASURED
@@ -84,8 +84,12 @@ describe('a claude worker gets the standing rules as its system prompt', () => {
     expect(a.system).toContain('LOG PROGRESS AFTER EACH REAL CHUNK');
     expect(a.system).toContain('Send progress call IN SAME MESSAGE as your next real tool call');
     expect(a.system).toContain('EASIEST: chain it into next Bash command');
-    expect(a.system).toContain('each turn, model re-reads whole conversation so far and is billed for all of it');
-    expect(a.system).toContain('Turn with only progress log = one extra full read for one log line');
+    expect(a.system).toContain(
+      'each turn, model re-reads whole conversation so far and is billed for all of it',
+    );
+    expect(a.system).toContain(
+      'Turn with only progress log = one extra full read for one log line',
+    );
     expect(a.system).toContain('log still written, nothing skipped');
     expect(a.system).toContain('NEVER LOAD SHARED MACHINE ON PURPOSE');
     expect(a.system).toContain('slow code under test instead');
@@ -130,16 +134,16 @@ describe('a criterion about the product is proven in the running product', () =>
     expect(v.system).toContain('OPEN what each "reachedFrom" names');
   });
 
-  it('the validator is briefed as the user\'s manual tester, the worker is not', async () => {
+  it("the validator is briefed as the user's manual tester, the worker is not", async () => {
     const v = await spawn(claude, 'validate', 'task:ddd444');
-    expect(v.system).toContain("ASSUME THE WORKER IS WRONG");
+    expect(v.system).toContain('ASSUME THE WORKER IS WRONG');
     expect(v.system).toContain('Tried hard and could not = satisfied, approve.');
     expect(v.system).toContain('it may be broken too, but do not stop at the happy path');
     expect(v.system).toContain('"acceptedBy"');
     expect(v.system).toContain('"request"');
     expect(v.system).toContain('A test file is "spec", never "run"');
     const w = await spawn(claude, 'task', 'task:ddd444');
-    expect(w.system).not.toContain("ASSUME THE WORKER IS WRONG");
+    expect(w.system).not.toContain('ASSUME THE WORKER IS WRONG');
   });
 });
 
@@ -215,7 +219,9 @@ describe('a validator is told how to wait on a long check', () => {
     expect(system).toContain('CACHE LIVES 5 MIN');
     expect(system).toContain('No Bash call over 4 min');
     expect(system).toContain('nohup <cmd> > /tmp/<name>.log 2>&1 & echo $!');
-    expect(system).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"');
+    expect(system).toContain(
+      'timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"',
+    );
     expect(system).toContain('ENDING YOUR TURN ENDS YOUR RUN');
     expect(system).toContain('EVERY PROCESS YOU START IS KILLED AT RUN END');
   });
@@ -249,9 +255,12 @@ describe('every lane is told to be brief, and not to shorten tracker prose', () 
     expect(text).toMatch(/evidence, acChecks, notes, answers, questions[^\n]*complete/);
   };
 
-  it.each(['task', 'validate', 'triage'] as const)('claude %s worker, in its system prompt', async role => {
-    brief((await spawn(claude, role, 'task:iii999')).system);
-  });
+  it.each(['task', 'validate', 'triage'] as const)(
+    'claude %s worker, in its system prompt',
+    async role => {
+      brief((await spawn(claude, role, 'task:iii999')).system);
+    },
+  );
 
   it.each(['task', 'validate', 'triage'] as const)('opencode %s worker, on stdin', async role => {
     brief((await spawn(opencode, role, 'task:jjj000')).stdin);
@@ -273,7 +282,8 @@ describe('the per-criterion proof rule', () => {
 
 /** Recipe that passes self-test: per-space base snapshot, refuses contribute where source moved too. */
 const MERGING = {
-  setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+  setup:
+    'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
   contribute:
     'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"',
   conflict:
@@ -285,12 +295,18 @@ function rootWith(recipe?: object, parallelOff = false): string {
   const root = mkdtempSync(join(tmpdir(), 'ph-brief-root-'));
   mkdirSync(join(root, '.guide'), { recursive: true });
   if (recipe) writeFileSync(join(root, '.guide', 'isolation-recipe.json'), JSON.stringify(recipe));
-  if (parallelOff) writeFileSync(join(root, '.guide', 'parallel-state.json'), JSON.stringify({ parallel: false, history: [] }));
+  writeFileSync(
+    join(root, '.guide', 'parallel-state.json'),
+    JSON.stringify({ parallel: !parallelOff, history: [], setupCostMs: 1 }),
+  );
   return root;
 }
 
-describe('parallel and weave blocks ride the task brief only while parallel is on', () => {
-  const blocks = (s?: string) => ({ parallel: /PARALLEL LANE:/.test(s ?? ''), weave: /WEAVE LANE:/.test(s ?? '') });
+describe('parallel and recipe blocks ride the task brief only while parallel is on', () => {
+  const blocks = (s?: string) => ({
+    parallel: /PARALLEL LANE:/.test(s ?? ''),
+    weave: /RECIPE:/.test(s ?? ''),
+  });
 
   it('passing recipe: brief has both blocks', async () => {
     const r = await spawn(claude, 'task', 'task:aaa111', rootWith(MERGING));

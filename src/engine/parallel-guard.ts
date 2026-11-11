@@ -49,7 +49,10 @@ function liveImpossible(dir: string, s: ParallelState, projectKey?: string): str
   return v.reason;
 }
 
-export function parallelStatus(dir: string, projectKey?: string): Omit<ParallelState, 'impossible'> & { impossible?: string } {
+export function parallelStatus(
+  dir: string,
+  projectKey?: string,
+): Omit<ParallelState, 'impossible'> & { impossible?: string } {
   const s = load(dir);
   const { impossible: _, ...rest } = s;
   const v = liveImpossible(dir, s, projectKey);
@@ -70,20 +73,28 @@ export function reportHandBackFailure(
   const s = load(dir);
   s.parallel = false;
   s.evidence = evidence;
-  const filed = !s.repairTask && fileTask
-    ? fileTask({
-      summary: 'Repair isolation recipe: hand-back failed, parallel is off',
-      ask: `A lane's hand-back failed without naming a conflict, so parallel lanes were switched off.\n\nEvidence:\n\n${evidence}\n\nMake the recipe self-test pass to switch parallel back on, or record why it cannot work here: see {"help":"parallel"}.`,
-      })
-    : undefined;
+  const filed =
+    !s.repairTask && fileTask
+      ? fileTask({
+          summary: 'Repair isolation recipe: hand-back failed, parallel is off',
+          ask: `A lane's hand-back failed without naming a conflict, so parallel lanes were switched off.\n\nEvidence:\n\n${evidence}\n\nMake the recipe self-test pass to switch parallel back on, or record why it cannot work here: see {"help":"parallel"}.`,
+        })
+      : undefined;
   if (typeof filed === 'string') s.repairTask = filed;
   save(dir, s);
   // The tracker files tasks asynchronously; its id lands in state once the write returns.
-  if (filed instanceof Promise) void filed.then(id => save(dir, { ...load(dir), repairTask: id }), () => {});
+  if (filed instanceof Promise)
+    void filed.then(
+      id => save(dir, { ...load(dir), repairTask: id }),
+      () => {},
+    );
 }
 
 /** Runs self-test unless a live impossible-verdict holds. */
-export function tryRepair(dir: string, projectKey: string): { parallel: boolean; retried: boolean; impossible?: string; failure?: string } {
+export function tryRepair(
+  dir: string,
+  projectKey: string,
+): { parallel: boolean; retried: boolean; impossible?: string; failure?: string } {
   const s = load(dir);
   const held = liveImpossible(dir, s, projectKey);
   if (held !== undefined) return { parallel: s.parallel, retried: false, impossible: held };
@@ -95,7 +106,13 @@ export function tryRepair(dir: string, projectKey: string): { parallel: boolean;
   }
   const t = selfTest(recipe);
   if (!t.ok) return { parallel: s.parallel, retried: true, failure: t.failure };
-  save(dir, { history: s.history, researchTask: s.researchTask, parallel: true, setupCostMs: t.setupCostMs, setupCostAt: new Date().toISOString() });
+  save(dir, {
+    history: s.history,
+    researchTask: s.researchTask,
+    parallel: true,
+    setupCostMs: t.setupCostMs,
+    setupCostAt: new Date().toISOString(),
+  });
   return { parallel: true, retried: true };
 }
 
@@ -105,19 +122,34 @@ export function recordResearchTask(dir: string, id: string): void {
 }
 
 /** `tried`: the recipe the verdict was judged on, kept as-is (no self-test). */
-export function recordImpossible(dir: string, reason: string, projectKey: string, tried?: IsolationRecipe): void {
+export function recordImpossible(
+  dir: string,
+  reason: string,
+  projectKey: string,
+  tried?: IsolationRecipe,
+): void {
   if (tried !== undefined) {
     const f = join(dir, RECIPE_PATH);
     mkdirSync(dirname(f), { recursive: true });
     writeFileSync(f, JSON.stringify(tried));
   }
   const s = load(dir);
+  if (tried !== undefined)
+    s.history.push({
+      at: new Date().toISOString(),
+      reason: `impossible: ${reason}`,
+      recipe: tried,
+    });
   s.impossible = { reason, recipe: recipeText(dir), projectKey };
   save(dir, s);
 }
 
 /** Applies `recipe` only when its self-test passes; the reason goes into history. */
-export function editRecipe(dir: string, recipe: IsolationRecipe, reason: string): { ok: boolean; failure?: string } {
+export function editRecipe(
+  dir: string,
+  recipe: IsolationRecipe,
+  reason: string,
+): { ok: boolean; failure?: string } {
   const t = selfTest(recipe);
   if (!t.ok) return { ok: false, failure: t.failure };
   const f = join(dir, RECIPE_PATH);

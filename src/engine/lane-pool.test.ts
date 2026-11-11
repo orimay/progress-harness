@@ -1,17 +1,31 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { RECIPE_PATH } from './isolation-recipe.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
-import { addLaneQuestion, answerLaneQuestion, heldTaskIds, listLaneQuestions } from '../tracker/db/lane-questions.ts';
+import {
+  addLaneQuestion,
+  answerLaneQuestion,
+  heldTaskIds,
+  listLaneQuestions,
+} from '../tracker/db/lane-questions.ts';
+import { RECIPE_PATH } from './isolation-recipe.ts';
 import { type LaneTask, runLanes } from './lane-pool.ts';
+import { recordSetupCost } from './parallel-guard.ts';
 import { useTestTimeout } from './test-timeout.ts';
 
 useTestTimeout();
 
 const PASSING = {
-  setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+  setup:
+    'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
   contribute:
     'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || cp "$f" "$GUIDE_SOURCE/$f"; done',
   conflict:
@@ -25,6 +39,7 @@ function project(recipe?: unknown): string {
   if (recipe !== undefined) {
     mkdirSync(join(dir, '.guide'), { recursive: true });
     writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe));
+    recordSetupCost(dir, 1);
   }
   return dir;
 }
@@ -32,7 +47,12 @@ function project(recipe?: unknown): string {
 /** Spawn that records every start/end and the folder each worker ran in. */
 function recorder() {
   let live = 0;
-  const log = { maxLive: 0, cwds: new Map<string, string>(), order: [] as string[], spaceHadSeed: new Map<string, boolean>() };
+  const log = {
+    maxLive: 0,
+    cwds: new Map<string, string>(),
+    order: [] as string[],
+    spaceHadSeed: new Map<string, boolean>(),
+  };
   const spawn = async (task: LaneTask, cwd: string): Promise<void> => {
     live++;
     log.maxLive = Math.max(log.maxLive, live);
@@ -50,7 +70,15 @@ describe('runLanes', () => {
   it('passing recipe: two tasks on disjoint areas run at once, each in its own space', async () => {
     const dir = project(PASSING);
     const { log, spawn } = recorder();
-    await runLanes({ projectDir: dir, wanted: 2, tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }], spawn });
+    await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
+      spawn,
+    });
     expect(log.maxLive).toBe(2);
     const a = log.cwds.get('a');
     const b = log.cwds.get('b');
@@ -64,14 +92,30 @@ describe('runLanes', () => {
 
   it('passing recipe: same-area pair runs one after the other', async () => {
     const { log, spawn } = recorder();
-    await runLanes({ projectDir: project(PASSING), wanted: 2, tasks: [{ id: 'a', tags: ['ui', 'x'] }, { id: 'b', tags: ['ui'] }], spawn });
+    await runLanes({
+      projectDir: project(PASSING),
+      wanted: 2,
+      tasks: [
+        { id: 'a', tags: ['ui', 'x'] },
+        { id: 'b', tags: ['ui'] },
+      ],
+      spawn,
+    });
     expect(log.maxLive).toBe(1);
     expect(log.order).toEqual(['start a', 'end a', 'start b', 'end b']);
   });
 
   it('untagged task counts as touching every area', async () => {
     const { log, spawn } = recorder();
-    await runLanes({ projectDir: project(PASSING), wanted: 3, tasks: [{ id: 'a', tags: [] }, { id: 'b', tags: ['db'] }], spawn });
+    await runLanes({
+      projectDir: project(PASSING),
+      wanted: 3,
+      tasks: [
+        { id: 'a', tags: [] },
+        { id: 'b', tags: ['db'] },
+      ],
+      spawn,
+    });
     expect(log.maxLive).toBe(1);
   });
 
@@ -80,7 +124,11 @@ describe('runLanes', () => {
     await runLanes({
       projectDir: project(PASSING),
       wanted: 2,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['ui'] }, { id: 'c', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['ui'] },
+        { id: 'c', tags: ['db'] },
+      ],
       spawn,
     });
     expect(log.maxLive).toBe(2);
@@ -90,7 +138,15 @@ describe('runLanes', () => {
   it('no recipe: one lane only, in the real tree', async () => {
     const dir = project();
     const { log, spawn } = recorder();
-    await runLanes({ projectDir: dir, wanted: 4, tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }], spawn });
+    await runLanes({
+      projectDir: dir,
+      wanted: 4,
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
+      spawn,
+    });
     expect(log.maxLive).toBe(1);
     expect(log.cwds.get('a')).toBe(dir);
     expect(log.cwds.get('b')).toBe(dir);
@@ -99,7 +155,15 @@ describe('runLanes', () => {
   it('failing recipe: one lane only, in the real tree', async () => {
     const dir = project({ ...PASSING, contribute: 'true' });
     const { log, spawn } = recorder();
-    await runLanes({ projectDir: dir, wanted: 4, tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }], spawn });
+    await runLanes({
+      projectDir: dir,
+      wanted: 4,
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
+      spawn,
+    });
     expect(log.maxLive).toBe(1);
     expect(log.cwds.get('b')).toBe(dir);
   });
@@ -107,7 +171,8 @@ describe('runLanes', () => {
 
 describe('runLanes contribute-back', () => {
   /** Spawn that writes `content` to `file` in its space, after waiting so both lanes overlap. */
-  const writer = (edits: Record<string, [string, string]>, seen: Map<string, string[]>) =>
+  const writer =
+    (edits: Record<string, [string, string]>, seen: Map<string, string[]>) =>
     async (task: LaneTask, cwd: string): Promise<void> => {
       const [file, content] = edits[task.id];
       const before = existsSync(join(cwd, file)) ? readFileSync(join(cwd, file), 'utf8') : '';
@@ -124,7 +189,10 @@ describe('runLanes contribute-back', () => {
     const res = await runLanes({
       projectDir: dir,
       wanted: 2,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
       spawn: writer({ a: ['a.txt', 'a1\n'], b: ['b.txt', 'b1\n'] }, seen),
     });
     expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('a1\n');
@@ -141,7 +209,10 @@ describe('runLanes contribute-back', () => {
     const res = await runLanes({
       projectDir: dir,
       wanted: 2,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
       spawn: writer({ a: ['f.txt', 'from a\n'], b: ['f.txt', 'from b\n'] }, seen),
     });
     const runs = [...seen.values()].map(v => v.length).sort();
@@ -163,7 +234,10 @@ describe('runLanes contribute-back', () => {
       projectDir: dir,
       wanted: 2,
       maxAttempts: 1,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
       spawn: async (_t, cwd) => {
         const mine = `run ${n++}\n`;
         await new Promise(r => setTimeout(r, 50));
@@ -178,13 +252,19 @@ describe('runLanes contribute-back', () => {
   });
 
   it('recipe resolve step runs on conflict; success lands without a rerun', async () => {
-    const dir = project({ ...PASSING, resolve: 'cp "$GUIDE_SOURCE/f.txt" "$GUIDE_SPACE.base/f.txt"' });
+    const dir = project({
+      ...PASSING,
+      resolve: 'cp "$GUIDE_SOURCE/f.txt" "$GUIDE_SPACE.base/f.txt"',
+    });
     writeFileSync(join(dir, 'f.txt'), 'base\n');
     const seen = new Map<string, string[]>();
     const res = await runLanes({
       projectDir: dir,
       wanted: 2,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
       spawn: writer({ a: ['f.txt', 'from a\n'], b: ['f.txt', 'from b\n'] }, seen),
     });
     expect([...seen.values()].map(v => v.length)).toEqual([1, 1]);
@@ -200,7 +280,8 @@ describe('runLanes weave lane', () => {
     return dir;
   };
   /** Spawn writing `file` in its space after `ms`; records what `seed.txt` held at start and end. */
-  const editor = (plan: Record<string, { file: string; ms: number }>, seeds: Map<string, string[]>) =>
+  const editor =
+    (plan: Record<string, { file: string; ms: number }>, seeds: Map<string, string[]>) =>
     async (task: LaneTask, cwd: string): Promise<void> => {
       const before = readFileSync(join(cwd, 'seed.txt'), 'utf8');
       await new Promise(r => setTimeout(r, plan[task.id].ms));
@@ -216,18 +297,26 @@ describe('runLanes weave lane', () => {
     const results = await runLanes({
       projectDir: dir,
       wanted: 2,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
       spawn: editor({ a: { file: 'a.txt', ms: 40 }, b: { file: 'b.txt', ms: 40 } }, new Map()),
       validate: async () => true,
       onEvent: e => {
         events.push(`${e.lane} ${e.phase} ${e.id}`);
-        if (e.lane === 'weave') maxWeaving = Math.max(maxWeaving, (weaving += e.phase === 'start' ? 1 : -1));
+        if (e.lane === 'weave')
+          maxWeaving = Math.max(maxWeaving, (weaving += e.phase === 'start' ? 1 : -1));
       },
     });
     expect(maxWeaving).toBe(1);
     for (const id of ['a', 'b']) {
-      expect(events.indexOf(`weave start ${id}`)).toBeGreaterThan(events.indexOf(`validate end ${id}`));
-      expect(events.indexOf(`validate start ${id}`)).toBeGreaterThan(events.indexOf(`task end ${id}`));
+      expect(events.indexOf(`weave start ${id}`)).toBeGreaterThan(
+        events.indexOf(`validate end ${id}`),
+      );
+      expect(events.indexOf(`validate start ${id}`)).toBeGreaterThan(
+        events.indexOf(`task end ${id}`),
+      );
     }
     expect(events.filter(e => e.startsWith('task start')).length).toBe(2);
     expect(events.indexOf('task start b')).toBeLessThan(events.indexOf('task end a'));
@@ -241,12 +330,18 @@ describe('runLanes weave lane', () => {
     const results = await runLanes({
       projectDir: withFiles(project(PASSING)),
       wanted: 2,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
       spawn: editor({ a: { file: 'a.txt', ms: 10 }, b: { file: 'b.txt', ms: 10 } }, new Map()),
       validate: async t => (calls.push(t.id), true),
     });
     expect(calls.sort()).toEqual(['a', 'b']);
-    expect(results.map(r => [r.id, r.approved, r.validations]).sort()).toEqual([['a', true, 1], ['b', true, 1]]);
+    expect(results.map(r => [r.id, r.approved, r.validations]).sort()).toEqual([
+      ['a', true, 1],
+      ['b', true, 1],
+    ]);
   });
 
   it('rejected change never reaches the weave lane', async () => {
@@ -272,7 +367,10 @@ describe('runLanes weave lane', () => {
     await runLanes({
       projectDir: dir,
       wanted: 2,
-      tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
+      tasks: [
+        { id: 'a', tags: ['ui'] },
+        { id: 'b', tags: ['db'] },
+      ],
       spawn: editor({ a: { file: 'seed.txt', ms: 5 }, b: { file: 'b.txt', ms: 150 } }, seeds),
       validate: async () => true,
       onEvent: e => events.push(`${e.lane} ${e.phase} ${e.id}`),
@@ -282,7 +380,10 @@ describe('runLanes weave lane', () => {
     expect(seeds.get('b')).toEqual(['seed\n', 'seed\n']);
   });
 
-  for (const [name, recipe] of [['no recipe', undefined], ['failing recipe', { ...PASSING, contribute: 'true' }]] as const) {
+  for (const [name, recipe] of [
+    ['no recipe', undefined],
+    ['failing recipe', { ...PASSING, contribute: 'true' }],
+  ] as const) {
     it(`${name}: one task lane and no weave lane`, async () => {
       const lanes: string[] = [];
       let live = 0;
@@ -290,8 +391,15 @@ describe('runLanes weave lane', () => {
       await runLanes({
         projectDir: project(recipe),
         wanted: 4,
-        tasks: [{ id: 'a', tags: ['ui'] }, { id: 'b', tags: ['db'] }],
-        spawn: async () => { maxLive = Math.max(maxLive, ++live); await new Promise(r => setTimeout(r, 20)); live--; },
+        tasks: [
+          { id: 'a', tags: ['ui'] },
+          { id: 'b', tags: ['db'] },
+        ],
+        spawn: async () => {
+          maxLive = Math.max(maxLive, ++live);
+          await new Promise(r => setTimeout(r, 20));
+          live--;
+        },
         validate: async () => true,
         onEvent: e => lanes.push(e.lane),
       });
@@ -331,11 +439,22 @@ describe('runLanes weaver resolves conflicts', () => {
       projectDir: dir,
       wanted: 2,
       tasks: pair(),
-      spawn: async (t, cwd) => { runs.push(t.id); maxLive = Math.max(maxLive, ++live); await writeF(t, cwd); live--; },
+      spawn: async (t, cwd) => {
+        runs.push(t.id);
+        maxLive = Math.max(maxLive, ++live);
+        await writeF(t, cwd);
+        live--;
+      },
       validate: async () => true,
-      weave: async c => { await baseSync(dir)(c); writeFileSync(join(c.space, 'f.txt'), 'a\nb\n'); },
+      weave: async c => {
+        await baseSync(dir)(c);
+        writeFileSync(join(c.space, 'f.txt'), 'a\nb\n');
+      },
       reviewResolution: async r => {
-        reviews.push({ ids: r.tasks.map(t => t.id).sort(), acs: r.tasks.flatMap(t => t.acs ?? []).sort() });
+        reviews.push({
+          ids: r.tasks.map(t => t.id).sort(),
+          acs: r.tasks.flatMap(t => t.acs ?? []).sort(),
+        });
         return { accept: true };
       },
     });
@@ -344,7 +463,9 @@ describe('runLanes weaver resolves conflicts', () => {
     expect(maxLive).toBe(2);
     expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe('a\nb\n');
     expect(readdirSync(dir).sort()).toEqual(['.guide', 'f.txt', 'seed.txt']);
-    expect(res.every(r => r.approved === true && !r.conflict && !r.reopened && !r.requeued)).toBe(true);
+    expect(res.every(r => r.approved === true && !r.conflict && !r.reopened && !r.requeued)).toBe(
+      true,
+    );
     expect(res.find(r => r.resolution)?.resolution?.involved.sort()).toEqual(['a', 'b']);
   });
 
@@ -357,8 +478,13 @@ describe('runLanes weaver resolves conflicts', () => {
       wanted: 2,
       tasks: pair(),
       spawn: writeF,
-      weave: async c => { weaves.push(c.gaps); await baseSync(dir)(c); writeFileSync(join(c.space, 'f.txt'), 'a\nb\n'); },
-      reviewResolution: async () => (n++ === 0 ? { accept: false, gaps: ['b lost its line'] } : { accept: true }),
+      weave: async c => {
+        weaves.push(c.gaps);
+        await baseSync(dir)(c);
+        writeFileSync(join(c.space, 'f.txt'), 'a\nb\n');
+      },
+      reviewResolution: async () =>
+        n++ === 0 ? { accept: false, gaps: ['b lost its line'] } : { accept: true },
     });
     expect(weaves).toEqual([undefined, ['b lost its line']]);
     expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe('a\nb\n');
@@ -373,7 +499,11 @@ describe('runLanes weaver resolves conflicts', () => {
       tasks: pair(),
       spawn: writeF,
       weave: baseSync(dir),
-      reviewResolution: async r => ({ accept: false, gaps: ['cannot coexist'], incompatible: r.tasks[r.tasks.length - 1].id }),
+      reviewResolution: async r => ({
+        accept: false,
+        gaps: ['cannot coexist'],
+        incompatible: r.tasks[r.tasks.length - 1].id,
+      }),
     });
     const reopened = res.filter(r => r.reopened).map(r => r.id);
     expect(reopened).toHaveLength(1);
@@ -414,9 +544,16 @@ describe('runLanes questions link 0..N tasks', () => {
       },
       weave: async c => {
         writeFileSync(`${c.space}.base/f.txt`, readFileSync(join(dir, 'f.txt'), 'utf8'));
-        writeFileSync(join(c.space, 'f.txt'), `${c.tasks.map(t => t.id).sort().join('\n')}\n`);
+        writeFileSync(
+          join(c.space, 'f.txt'),
+          `${c.tasks
+            .map(t => t.id)
+            .sort()
+            .join('\n')}\n`,
+        );
       },
-      reviewResolution: async r => (r.tasks.length >= 3 ? { accept: false, ask: 'whose f.txt wins?' } : { accept: true }),
+      reviewResolution: async r =>
+        r.tasks.length >= 3 ? { accept: false, ask: 'whose f.txt wins?' } : { accept: true },
     });
     return { dir, book, res };
   };
@@ -432,7 +569,12 @@ describe('runLanes questions link 0..N tasks', () => {
 
   it('three-way conflict holds those three only', async () => {
     const { dir, res } = await threeWay();
-    expect(res.filter(r => r.held).map(r => r.id).sort()).toEqual(['a', 'b', 'c']);
+    expect(
+      res
+        .filter(r => r.held)
+        .map(r => r.id)
+        .sort(),
+    ).toEqual(['a', 'b', 'c']);
     expect(res.find(r => r.id === 'd')?.held).toBeFalsy();
     expect(readFileSync(join(dir, 'f.txt'), 'utf8')).not.toContain('c');
   });

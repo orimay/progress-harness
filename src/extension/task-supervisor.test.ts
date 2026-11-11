@@ -4,17 +4,22 @@
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
 import type { Surreal } from 'surrealdb';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  aliveClaims,
-  claimWorker,
-  stopWorkersFor,
-  type WorkerClaim,
-} from './worker-registry.ts';
+import { RECIPE_PATH } from '../engine/isolation-recipe.ts';
+import { parallelBlocks } from '../engine/parallel-brief.ts';
+import { parallelStatus, recordSetupCost } from '../engine/parallel-guard.ts';
+import { slow } from '../test-scale.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
   answerTask,
@@ -26,8 +31,6 @@ import {
   resumableTask,
   updateTaskFields,
 } from '../tracker/db/tasks.ts';
-import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
-import { spawnOfShape, WorkerShapes } from './worker-shapes.ts';
 import {
   countSameWay,
   endedWay,
@@ -35,10 +38,9 @@ import {
   sameWayQuestion,
   type SameWayStreaks,
 } from './same-way-exits.ts';
-import { slow } from '../test-scale.ts';
-import { RECIPE_PATH } from '../engine/isolation-recipe.ts';
-import { parallelStatus } from '../engine/parallel-guard.ts';
-import { parallelBlocks } from '../engine/parallel-brief.ts';
+import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
+import { aliveClaims, claimWorker, stopWorkersFor, type WorkerClaim } from './worker-registry.ts';
+import { spawnOfShape, WorkerShapes } from './worker-shapes.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give: a
@@ -283,8 +285,17 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('a long pending wait does not swallow a sooner busy re-check: a ready task is picked up once the machine frees', async () => {
-    const other = await insertTask(db, { title: 'another lane just claimed this', summary: 'foreign' }, NO_EMBED);
-    await updateTaskFields(db, other.id, { state: 'in_progress', started_at: new Date() } as never, NO_EMBED);
+    const other = await insertTask(
+      db,
+      { title: 'another lane just claimed this', summary: 'foreign' },
+      NO_EMBED,
+    );
+    await updateTaskFields(
+      db,
+      other.id,
+      { state: 'in_progress', started_at: new Date() } as never,
+      NO_EMBED,
+    );
     const rec = recorder();
     let busy = false;
     const sup = createTaskSupervisor({
@@ -699,7 +710,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   it('starts the queued task at once when resumed, even while its first attach is still connecting', async () => {
     // The resume button runs `start()` and then `retry()`; a slow connect left the second call
     // with no db, and the first attach landed with nobody draining — the lane sat idle on work.
-    const queued = await insertTask(db, { title: 'queued before start', summary: 'queued' }, NO_EMBED);
+    const queued = await insertTask(
+      db,
+      { title: 'queued before start', summary: 'queued' },
+      NO_EMBED,
+    );
     const rec = recorder();
     const sup = createTaskSupervisor({
       connect: () => settle(150).then(() => db),
@@ -713,7 +728,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('starts the queued task at once when restarted while a stopped attach is still connecting', async () => {
-    const queued = await insertTask(db, { title: 'queued across a restart', summary: 'q' }, NO_EMBED);
+    const queued = await insertTask(
+      db,
+      { title: 'queued across a restart', summary: 'q' },
+      NO_EMBED,
+    );
     const rec = recorder();
     const sup = createTaskSupervisor({
       connect: () => settle(150).then(() => db),
@@ -1032,7 +1051,11 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
   it('signals the worker when the user marks its task done mid-run', async () => {
     // User message eilx7yzoamo39sj8d801: "I must be able to mark task done even if it's being
     // worked on". The worker never moves its own row; the board's Finish does, from outside.
-    const task = await insertTask(db, { title: 'finished under a live worker', summary: 'u' }, NO_EMBED);
+    const task = await insertTask(
+      db,
+      { title: 'finished under a live worker', summary: 'u' },
+      NO_EMBED,
+    );
     let release = (): void => undefined;
     const exited = new Promise<void>(resolve => {
       release = resolve;
@@ -1474,8 +1497,16 @@ describe('task supervisor — a task whose stopped worker is still winding down'
         { state: 'in_progress', started_at: new Date(Date.now() - 10 * 60_000) } as never,
         NO_EMBED,
       );
-      const probe = { file, alive: () => true, commandOf: () => 'claude -p', terminate: () => true };
-      await claimWorker({ pid: 7373, role: 'task', command: 'claude', subject: String(task.id) }, file);
+      const probe = {
+        file,
+        alive: () => true,
+        commandOf: () => 'claude -p',
+        terminate: () => true,
+      };
+      await claimWorker(
+        { pid: 7373, role: 'task', command: 'claude', subject: String(task.id) },
+        file,
+      );
       expect(await stopWorkersFor(String(task.id), 'task', probe)).toMatchObject([{ pid: 7373 }]);
 
       const seen: string[] = [];
@@ -1493,7 +1524,10 @@ describe('task supervisor — a task whose stopped worker is still winding down'
       sup.start();
       await until(() => states.some(s => s.state === TaskState.held));
 
-      expect(seen, 'a second worker was dispatched onto a task its stopped worker still runs on').toEqual([]);
+      expect(
+        seen,
+        'a second worker was dispatched onto a task its stopped worker still runs on',
+      ).toEqual([]);
       const line = states.find(s => s.state === TaskState.held)?.detail ?? '';
       expect(line).toContain(String(task.id));
       expect(line).toContain('already has a live task worker on it (pid 7373');
@@ -1719,7 +1753,11 @@ describe('one task is dispatched at most a set number of times per hour', () => 
   it('keeps serving a parent that files one subtask per run, past the cap', async () => {
     // msg:yvd20empoeq6fpe0h7ld, 2026-10-06: a parent task (task:kbuyah…) filed one child per
     // run and came back after each; the sixth come-back hit the cap and the lane sat idle beside it.
-    const parent = await insertTask(db, { title: 'one child per run', summary: 'parent' }, NO_EMBED);
+    const parent = await insertTask(
+      db,
+      { title: 'one child per run', summary: 'parent' },
+      NO_EMBED,
+    );
     const seen: string[] = [];
     const states: TaskState[] = [];
     let filed = 0;
@@ -1915,7 +1953,8 @@ describe('task supervisor — a run the server failed is not an attempt', () => 
 
 describe('task supervisor — parallel lanes in recipe spaces', () => {
   const PASSING = {
-    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    setup:
+      'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
     contribute:
       'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"',
     conflict:
@@ -1928,6 +1967,7 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
       writeFileSync(join(dir, 'seed.txt'), 'seed\n');
       mkdirSync(join(dir, '.guide'), { recursive: true });
       writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe));
+      recordSetupCost(dir, 1);
     }
     return dir;
   };
@@ -1952,7 +1992,12 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     for (const [i, t] of tags.entries())
       await insertTask(db, { title: `lane task ${i}`, summary: `l${i}`, tags: t }, NO_EMBED);
     const rec = laneRecorder();
-    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: rec.spawn, projectDir, lanes: 2 });
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      projectDir,
+      lanes: 2,
+    });
     sup.start();
     await until(() => rec.log.cwds.size === tags.length && sup.state() === TaskState.idle, 10_000);
     await sup.stop();
@@ -2005,7 +2050,11 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
   });
 
   it('copy-only recipe fails self-test: exactly one lane', async () => {
-    const dir = project({ ...PASSING, contribute: 'cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"', conflict: 'true' });
+    const dir = project({
+      ...PASSING,
+      contribute: 'cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"',
+      conflict: 'true',
+    });
     const log = await run(dir, [['area-a'], ['area-b']]);
     rmSync(dir, { recursive: true, force: true });
     expect(log.maxLive).toBe(1);
@@ -2014,10 +2063,12 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
 });
 
 describe('task supervisor — lane spaces: orphans, landing order, sync points', () => {
-  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  const changed =
+    'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
   /** Copying recipe; every step appends `<step> <space>` to `log` so a test can order them. */
   const recipe = (log: string) => ({
-    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    setup:
+      'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
     conflict: `echo "sync $GUIDE_SPACE" >> '${log}'; ${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
     contribute: `echo "sync $GUIDE_SPACE" >> '${log}'; bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done`,
     teardown: `echo "teardown $GUIDE_SPACE" >> '${log}'; rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"`,
@@ -2029,6 +2080,7 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
     writeFileSync(join(dir, 'seed.txt'), 'seed\n');
     mkdirSync(join(dir, '.guide'), { recursive: true });
     writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe(log)));
+    recordSetupCost(dir, 1);
     return { dir, log, lines: () => readFileSync(log, 'utf8').trim().split('\n') };
   };
   const orphan = (dir: string, pid: number) => {
@@ -2052,7 +2104,12 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
     const dead = spawnSync('true').pid!;
     const left = orphan(dir, dead);
     const live = orphan(dir, process.pid);
-    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: async () => TaskSpawn.worked, projectDir: dir, lanes: 2 });
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async () => TaskSpawn.worked,
+      projectDir: dir,
+      lanes: 2,
+    });
     sup.start();
     await until(() => !exists(left), 10_000);
     await sup.stop();
@@ -2066,9 +2123,16 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
     const { dir } = project();
     writeFileSync(join(dir, 'a.txt'), 'seed\n');
     const a = await insertTask(db, { title: 'dep A', summary: 'A', tags: ['area-a'] }, NO_EMBED);
-    await insertTask(db, { title: 'dep B', summary: 'B', tags: ['area-b'], blocked_by: [a.id] }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'dep B', summary: 'B', tags: ['area-b'], blocked_by: [a.id] },
+      NO_EMBED,
+    );
     const seenAtB: string[] = [];
-    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+    const spawn = async (
+      task: { id: unknown; title?: string },
+      cwd?: string,
+    ): Promise<TaskSpawn> => {
       if (task.title === 'dep A') {
         writeFileSync(join(cwd!, 'a.txt'), 'from A\n');
         await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
@@ -2080,7 +2144,12 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
       }
       return TaskSpawn.worked;
     };
-    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, projectDir: dir, lanes: 2 });
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn,
+      projectDir: dir,
+      lanes: 2,
+    });
     sup.start();
     await until(() => seenAtB.length > 0, 15_000).catch(() => undefined);
     await sup.stop();
@@ -2093,7 +2162,10 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
     for (const t of ['area-a', 'area-b', 'area-c'])
       await insertTask(db, { title: `sync ${t}`, summary: t, tags: [t] }, NO_EMBED);
     let ran = 0;
-    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+    const spawn = async (
+      task: { id: unknown; title?: string },
+      cwd?: string,
+    ): Promise<TaskSpawn> => {
       appendFileSync(log, `edit-start ${cwd}\n`);
       await settle(300);
       writeFileSync(join(cwd!, `${String(task.title).slice(-1)}.txt`), 'x');
@@ -2102,7 +2174,12 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
       ran++;
       return TaskSpawn.worked;
     };
-    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, projectDir: dir, lanes: 2 });
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn,
+      projectDir: dir,
+      lanes: 2,
+    });
     sup.start();
     await until(() => ran === 3 && sup.state() === TaskState.idle, 15_000);
     await settle(300);
@@ -2126,9 +2203,11 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
 
 describe('task supervisor — finished lane change lands in source', () => {
   // Hands back only the files this space changed; refuses when the source moved under the same file.
-  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  const changed =
+    'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
   const RECIPE = {
-    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    setup:
+      'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
     conflict: `${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
     contribute: `bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done`,
     teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
@@ -2138,6 +2217,7 @@ describe('task supervisor — finished lane change lands in source', () => {
     for (const f of ['a.txt', 'b.txt', 'shared.txt']) writeFileSync(join(dir, f), 'seed\n');
     mkdirSync(join(dir, '.guide'), { recursive: true });
     writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(RECIPE));
+    recordSetupCost(dir, 1);
     return dir;
   };
   /** Each worker writes its own line into `file` inside the cwd it was given, then finishes. */
@@ -2148,7 +2228,10 @@ describe('task supervisor — finished lane change lands in source', () => {
     const byTitle = new Map(work.map((w, i) => [`land ${i}`, w]));
     for (const [i, w] of work.entries())
       await insertTask(db, { title: `land ${i}`, summary: `land ${i}`, tags: [w.tag] }, NO_EMBED);
-    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+    const spawn = async (
+      task: { id: unknown; title?: string },
+      cwd?: string,
+    ): Promise<TaskSpawn> => {
       const w = byTitle.get(String(task.title))!;
       spawns.set(w.text, (spawns.get(w.text) ?? 0) + 1);
       maxLive = Math.max(maxLive, ++live);
@@ -2161,9 +2244,19 @@ describe('task supervisor — finished lane change lands in source', () => {
         live--;
       }
     };
-    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, projectDir: dir, lanes: 2 });
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn,
+      projectDir: dir,
+      lanes: 2,
+    });
     sup.start();
-    await until(() => [...spawns.values()].reduce((a, b) => a + b, 0) >= work.length && sup.state() === TaskState.idle, 15_000);
+    await until(
+      () =>
+        [...spawns.values()].reduce((a, b) => a + b, 0) >= work.length &&
+        sup.state() === TaskState.idle,
+      15_000,
+    );
     await settle(300);
     await sup.stop();
     return { spawns, maxLive };
@@ -2191,7 +2284,10 @@ describe('task supervisor — finished lane change lands in source', () => {
       { tag: 'area-b', file: 'shared.txt', text: 'from B\n' },
     ]);
     const shared = readFileSync(join(dir, 'shared.txt'), 'utf8');
-    const others = [readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')];
+    const others = [
+      readFileSync(join(dir, 'a.txt'), 'utf8'),
+      readFileSync(join(dir, 'b.txt'), 'utf8'),
+    ];
     rmSync(dir, { recursive: true, force: true });
     expect(r.maxLive).toBe(2);
     // One ran once and landed; the other conflicted, went back to the queue and ran again on the fresh source.
@@ -2203,9 +2299,11 @@ describe('task supervisor — finished lane change lands in source', () => {
 });
 
 describe('task supervisor — the weaver resolves a landing conflict', () => {
-  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  const changed =
+    'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
   const RECIPE = {
-    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    setup:
+      'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
     conflict: `${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
     contribute: `bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done`,
     teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
@@ -2217,16 +2315,29 @@ describe('task supervisor — the weaver resolves a landing conflict', () => {
     for (const f of ['a.txt', 'b.txt', 'shared.txt']) writeFileSync(join(dir, f), 'seed\n');
     mkdirSync(join(dir, '.guide'), { recursive: true });
     writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(RECIPE));
+    recordSetupCost(dir, 1);
     const ids = {} as Record<'A' | 'B', string>;
     for (const k of ['A', 'B'] as const) {
-      const t = await insertTask(db, { title: `weaver ${k}`, summary: `weaver ${k}`, tags: [`area-${k}`], acs: [`${k} line kept`] }, NO_EMBED);
+      const t = await insertTask(
+        db,
+        {
+          title: `weaver ${k}`,
+          summary: `weaver ${k}`,
+          tags: [`area-${k}`],
+          acs: [`${k} line kept`],
+        },
+        NO_EMBED,
+      );
       ids[k] = String(t.id);
     }
     const script = verdicts(ids);
     const spawns: string[] = [];
     let live = 0;
     let maxLive = 0;
-    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+    const spawn = async (
+      task: { id: unknown; title?: string },
+      cwd?: string,
+    ): Promise<TaskSpawn> => {
       const k = String(task.title).slice(-1);
       spawns.push(k);
       maxLive = Math.max(maxLive, ++live);
@@ -2251,17 +2362,26 @@ describe('task supervisor — the weaver resolves a landing conflict', () => {
       reviews.push({ tasks: req.tasks.map(t => t.id), acs: req.tasks.flatMap(t => t.acs ?? []) });
       return script[reviews.length - 1] ?? { accept: false };
     };
-    const state = async (id: string) => (await db.query<[{ state: string }[]]>(`SELECT state FROM ${id}`))[0][0].state;
+    const state = async (id: string) =>
+      (await db.query<[{ state: string }[]]>(`SELECT state FROM ${id}`))[0][0].state;
     // States each task passed through once both workers had run: a reopen shows as `open`.
     const after = { A: new Set<string>(), B: new Set<string>() };
     let watching = true;
     const watch = (async () => {
       while (watching) {
-        if (spawns.length >= 2) for (const k of ['A', 'B'] as const) after[k].add(await state(ids[k]));
+        if (spawns.length >= 2)
+          for (const k of ['A', 'B'] as const) after[k].add(await state(ids[k]));
         await settle(20);
       }
     })();
-    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, weave, reviewResolution, projectDir: dir, lanes: 2 });
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn,
+      weave,
+      reviewResolution,
+      projectDir: dir,
+      lanes: 2,
+    });
     sup.start();
     await until(() => spawns.length >= 2 && live === 0 && sup.state() === TaskState.idle, 15_000);
     await settle(500);
@@ -2314,9 +2434,11 @@ describe('task supervisor — the weaver resolves a landing conflict', () => {
 });
 
 describe('task supervisor — validated lane changes land through the weave lane', () => {
-  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  const changed =
+    'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
   const RECIPE = {
-    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    setup:
+      'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
     conflict: `${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
     // Logs entry and exit of each landing, slowly, so two landings at once would interleave.
     contribute: `mkdir -p "$GUIDE_SOURCE/.guide"; echo in >> "$GUIDE_SOURCE/.guide/land.log"; sleep 0.3; bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done; echo out >> "$GUIDE_SOURCE/.guide/land.log"`,
@@ -2326,10 +2448,21 @@ describe('task supervisor — validated lane changes land through the weave lane
     const dir = mkdtempSync(join(tmpdir(), 'task-sup-weave-'));
     for (const f of ['a.txt', 'b.txt']) writeFileSync(join(dir, f), 'seed\n');
     mkdirSync(join(dir, '.guide'), { recursive: true });
-    if (recipe) writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe));
+    if (recipe) {
+      writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(recipe));
+      recordSetupCost(dir, 1);
+    }
     return dir;
   };
-  type Work = { tag: string; file: string; text: string; approve?: boolean; slow?: number; runs?: number; after?: string };
+  type Work = {
+    tag: string;
+    file: string;
+    text: string;
+    approve?: boolean;
+    slow?: number;
+    runs?: number;
+    after?: string;
+  };
   const run = async (dir: string, work: Work[]) => {
     const byTitle = new Map(work.map((w, i) => [`weave ${i}`, w]));
     const verdicts: { text: string; cwd: string; sourceHad: string }[] = [];
@@ -2341,7 +2474,10 @@ describe('task supervisor — validated lane changes land through the weave lane
     let finished = 0;
     for (const [i, w] of work.entries())
       await insertTask(db, { title: `weave ${i}`, summary: `weave ${i}`, tags: [w.tag] }, NO_EMBED);
-    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+    const spawn = async (
+      task: { id: unknown; title?: string },
+      cwd?: string,
+    ): Promise<TaskSpawn> => {
       const w = byTitle.get(String(task.title))!;
       maxLive = Math.max(maxLive, ++live);
       cwds.set(w.text, cwd!);
@@ -2361,7 +2497,10 @@ describe('task supervisor — validated lane changes land through the weave lane
         finished++;
       }
     };
-    const awaitVerdict = async (task: { id: unknown; title?: string }, cwd: string): Promise<boolean> => {
+    const awaitVerdict = async (
+      task: { id: unknown; title?: string },
+      cwd: string,
+    ): Promise<boolean> => {
       const w = byTitle.get(String(task.title))!;
       verdicts.push({ text: w.text, cwd, sourceHad: readFileSync(join(dir, w.file), 'utf8') });
       const ok = w.approve !== false;
@@ -2369,14 +2508,26 @@ describe('task supervisor — validated lane changes land through the weave lane
       if (!ok) await updateTaskFields(db, task.id as never, { state: 'feedback' }, NO_EMBED);
       return ok;
     };
-    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, awaitVerdict, projectDir: dir, lanes: 2 });
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn,
+      awaitVerdict,
+      projectDir: dir,
+      lanes: 2,
+    });
     sup.start();
-    await until(() => finished >= work.reduce((n, w) => n + (w.runs ?? 1), 0) && sup.state() === TaskState.idle, 15_000);
+    await until(
+      () =>
+        finished >= work.reduce((n, w) => n + (w.runs ?? 1), 0) && sup.state() === TaskState.idle,
+      15_000,
+    );
     await settle(500);
     await sup.stop();
     const landLog = (() => {
       try {
-        return readFileSync(join(dir, '.guide', 'land.log'), 'utf8').trim().split('\n');
+        return readFileSync(join(dir, '.guide', 'land.log'), 'utf8')
+          .trim()
+          .split('\n');
       } catch {
         return [];
       }
@@ -2390,7 +2541,10 @@ describe('task supervisor — validated lane changes land through the weave lane
       { tag: 'area-a', file: 'a.txt', text: 'from A\n' },
       { tag: 'area-b', file: 'b.txt', text: 'from B\n' },
     ]);
-    const src = [readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')];
+    const src = [
+      readFileSync(join(dir, 'a.txt'), 'utf8'),
+      readFileSync(join(dir, 'b.txt'), 'utf8'),
+    ];
     rmSync(dir, { recursive: true, force: true });
     expect(r.maxLive).toBe(2);
     expect(r.verdicts.map(v => v.text).sort()).toEqual(['from A\n', 'from B\n']);
@@ -2404,7 +2558,9 @@ describe('task supervisor — validated lane changes land through the weave lane
   it('a clean landing keeps the approval: one verdict per task, task stays done', async () => {
     const dir = project();
     const r = await run(dir, [{ tag: 'area-a', file: 'a.txt', text: 'from A\n' }]);
-    const [row] = (await db.query<[{ state: string }[]]>("SELECT state FROM task WHERE title = 'weave 0'"))[0];
+    const [row] = (
+      await db.query<[{ state: string }[]]>("SELECT state FROM task WHERE title = 'weave 0'")
+    )[0];
     rmSync(dir, { recursive: true, force: true });
     expect(r.verdicts).toHaveLength(1);
     expect(r.landLog).toEqual(['in', 'out']);
@@ -2449,28 +2605,56 @@ describe('task supervisor — validated lane changes land through the weave lane
     expect(r.landLog).toEqual([]);
   });
   const repairs = async () =>
-    (await db.query<[{ summary: string; title: string }[]]>("SELECT summary, title FROM task WHERE string::contains(summary, 'Repair isolation recipe')"))[0];
+    (
+      await db.query<[{ summary: string; title: string }[]]>(
+        "SELECT summary, title FROM task WHERE string::contains(summary, 'Repair isolation recipe')",
+      )
+    )[0];
 
   it.each([
     ['A', ['a.txt', 'b.txt']],
     ['B', ['b.txt', 'a.txt']],
-  ])('validated changes land one at a time, first handed back first (%s first)', async (first, order) => {
-    const dir = project({ ...RECIPE, contribute: `${RECIPE.contribute} && ${changed} >> "$GUIDE_SOURCE/.guide/order.log"` });
-    const r = await run(dir, [
-      { tag: 'area-a', file: 'a.txt', text: 'from A\n', ...(first === 'B' && { after: 'from B\n' }) },
-      { tag: 'area-b', file: 'b.txt', text: 'from B\n', ...(first === 'A' && { after: 'from A\n' }) },
-    ]);
-    const landed = readFileSync(join(dir, '.guide', 'order.log'), 'utf8').trim().split('\n');
-    rmSync(dir, { recursive: true, force: true });
-    expect(r.maxLive).toBe(2);
-    expect(r.landLog).toEqual(['in', 'out', 'in', 'out']);
-    expect(landed).toEqual(order);
-  });
+  ])(
+    'validated changes land one at a time, first handed back first (%s first)',
+    async (first, order) => {
+      const dir = project({
+        ...RECIPE,
+        contribute: `${RECIPE.contribute} && ${changed} >> "$GUIDE_SOURCE/.guide/order.log"`,
+      });
+      const r = await run(dir, [
+        {
+          tag: 'area-a',
+          file: 'a.txt',
+          text: 'from A\n',
+          ...(first === 'B' && { after: 'from B\n' }),
+        },
+        {
+          tag: 'area-b',
+          file: 'b.txt',
+          text: 'from B\n',
+          ...(first === 'A' && { after: 'from A\n' }),
+        },
+      ]);
+      const landed = readFileSync(join(dir, '.guide', 'order.log'), 'utf8')
+        .trim()
+        .split('\n');
+      rmSync(dir, { recursive: true, force: true });
+      expect(r.maxLive).toBe(2);
+      expect(r.landLog).toEqual(['in', 'out', 'in', 'out']);
+      expect(landed).toEqual(order);
+    },
+  );
 
   it('a clean landing reruns its checks in the space first; green keeps the approval', async () => {
-    const dir = project({ ...RECIPE, rerun: 'mkdir -p "$GUIDE_SOURCE/.guide"; echo "rerun $(cat "$GUIDE_SPACE/a.txt")" >> "$GUIDE_SOURCE/.guide/land.log"' });
+    const dir = project({
+      ...RECIPE,
+      rerun:
+        'mkdir -p "$GUIDE_SOURCE/.guide"; echo "rerun $(cat "$GUIDE_SPACE/a.txt")" >> "$GUIDE_SOURCE/.guide/land.log"',
+    });
     const r = await run(dir, [{ tag: 'area-a', file: 'a.txt', text: 'from A\n' }]);
-    const [row] = (await db.query<[{ state: string }[]]>("SELECT state FROM task WHERE title = 'weave 0'"))[0];
+    const [row] = (
+      await db.query<[{ state: string }[]]>("SELECT state FROM task WHERE title = 'weave 0'")
+    )[0];
     const a = readFileSync(join(dir, 'a.txt'), 'utf8');
     rmSync(dir, { recursive: true, force: true });
     expect(r.landLog).toEqual(['rerun from A', 'in', 'out']);
@@ -2480,7 +2664,10 @@ describe('task supervisor — validated lane changes land through the weave lane
   });
 
   it('a red rerun does not land the change: the task reopens and lands after a green one', async () => {
-    const dir = project({ ...RECIPE, rerun: 'if [ -f "$GUIDE_SOURCE/.guide/red" ]; then rm "$GUIDE_SOURCE/.guide/red"; exit 1; fi' });
+    const dir = project({
+      ...RECIPE,
+      rerun: 'if [ -f "$GUIDE_SOURCE/.guide/red" ]; then rm "$GUIDE_SOURCE/.guide/red"; exit 1; fi',
+    });
     writeFileSync(join(dir, '.guide', 'red'), '');
     const r = await run(dir, [{ tag: 'area-a', file: 'a.txt', text: 'from A\n', runs: 2 }]);
     const a = readFileSync(join(dir, 'a.txt'), 'utf8');
@@ -2493,14 +2680,20 @@ describe('task supervisor — validated lane changes land through the weave lane
   });
 
   it('a hand-back failure switches parallel off, drains the lane in flight through the weave, then runs one lane, and files a repair task', async () => {
-    const dir = project({ ...RECIPE, contribute: `if [ -f "$GUIDE_SOURCE/.guide/break" ]; then rm "$GUIDE_SOURCE/.guide/break"; echo broken; exit 1; fi; ${RECIPE.contribute}` });
+    const dir = project({
+      ...RECIPE,
+      contribute: `if [ -f "$GUIDE_SOURCE/.guide/break" ]; then rm "$GUIDE_SOURCE/.guide/break"; echo broken; exit 1; fi; ${RECIPE.contribute}`,
+    });
     writeFileSync(join(dir, '.guide', 'break'), '');
     const r = await run(dir, [
       { tag: 'area-a', file: 'a.txt', text: 'from A\n', slow: 100 },
       { tag: 'area-b', file: 'b.txt', text: 'from B\n', slow: 2500 },
       { tag: 'area-c', file: 'a.txt', text: 'from C\n', slow: 100 },
     ]);
-    const src = [readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')];
+    const src = [
+      readFileSync(join(dir, 'a.txt'), 'utf8'),
+      readFileSync(join(dir, 'b.txt'), 'utf8'),
+    ];
     const status = parallelStatus(dir);
     const blocks = parallelBlocks(dir);
     const filed = await repairs();
@@ -2521,7 +2714,10 @@ describe('task supervisor — validated lane changes land through the weave lane
   it('a weave that died mid-hand-back switches parallel off at start and files a repair task', async () => {
     const dir = project();
     const dead = spawnSync('true').pid!;
-    writeFileSync(join(dir, '.guide', 'weave-landing.json'), JSON.stringify({ task: 'task:gone', pid: dead }));
+    writeFileSync(
+      join(dir, '.guide', 'weave-landing.json'),
+      JSON.stringify({ task: 'task:gone', pid: dead }),
+    );
     const r = await run(dir, [
       { tag: 'area-a', file: 'a.txt', text: 'from A\n' },
       { tag: 'area-b', file: 'b.txt', text: 'from B\n' },

@@ -1,3 +1,4 @@
+import type { Surreal } from 'surrealdb';
 /**
  * Runs a queue of task workers on up to N lanes. More than one lane only when the project's
  * isolation recipe passes self-test (`laneCapacity`); then each worker runs in its own space made
@@ -7,14 +8,28 @@
  * Two tasks touching the same area never run at once. Area = the task's tags; an untagged task
  * counts as touching everything.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Surreal } from 'surrealdb';
 import { addLaneQuestion } from '../tracker/db/lane-questions.ts';
 import { laneCapacity, loadRecipe, runStep } from './isolation-recipe.ts';
 import { reportHandBackFailure } from './parallel-guard.ts';
-import { type AcRef, type ReviewPlan, blockedGaps, involvedFromOrigin, parentAcsOf, planReview } from './resolution-review.ts';
+import {
+  type AcRef,
+  type ReviewPlan,
+  blockedGaps,
+  involvedFromOrigin,
+  parentAcsOf,
+  planReview,
+} from './resolution-review.ts';
 
 export interface LaneTask {
   id: string;
@@ -94,7 +109,11 @@ export interface RunLanesOptions {
    */
   weave?: (req: WeaveRequest) => Promise<void>;
   /** Validate lane for a resolution: one review, judged against the ACs of all `tasks`. Never the weaver. */
-  reviewResolution?: (req: { tasks: LaneTask[]; space: string; plan: ReviewPlan }) => Promise<ResolutionVerdict>;
+  reviewResolution?: (req: {
+    tasks: LaneTask[];
+    space: string;
+    plan: ReviewPlan;
+  }) => Promise<ResolutionVerdict>;
   /** Told when a reopened child leaves parent ACs it covered without coverage: the parent waits on it again. */
   onCoverageLost?: (lost: { parent: string; child: string; acs: AcRef[] }) => void;
   /** Tracker a verdict's `ask` is filed in (lane_question table), linked to every involved task. */
@@ -105,6 +124,10 @@ export interface RunLanesOptions {
   weaveLane?: WeaveLane;
   /** Told when a resolution review reopens a task (only the one it marked incompatible). */
   onReopen?: (id: string) => void;
+  /** Test seam for a killed lane: owner pid written to the space (default this process). */
+  ownerPid?: number;
+  /** Test seam for a killed lane: a worker that throws leaves its space behind, as a kill would. */
+  keepSpaceOnError?: boolean;
 }
 
 /**
@@ -133,7 +156,8 @@ const markLanding = (projectDir: string, task: string): void => {
   mkdirSync(join(projectDir, '.guide'), { recursive: true });
   writeFileSync(join(projectDir, LANDING_PATH), JSON.stringify({ task, pid: process.pid }));
 };
-const clearLanding = (projectDir: string): void => rmSync(join(projectDir, LANDING_PATH), { force: true });
+const clearLanding = (projectDir: string): void =>
+  rmSync(join(projectDir, LANDING_PATH), { force: true });
 
 /**
  * A landing marker whose owner is gone: the weave died while handing a change back, so the source
@@ -152,9 +176,37 @@ export function checkDeadWeave(
     // Unreadable marker: written by a weave that died mid-write — same verdict.
   }
   if (typeof owner.pid === 'number' && alive(owner.pid)) return false;
-  reportHandBackFailure(projectDir, `Weave lane died mid-hand-back of ${owner.task ?? 'an unknown task'}: the source may hold part of that change.`, fileRepairTask);
+  reportHandBackFailure(
+    projectDir,
+    `Weave lane died mid-hand-back of ${owner.task ?? 'an unknown task'}: the source may hold part of that change.`,
+    fileRepairTask,
+  );
   rmSync(f, { force: true });
   return true;
+}
+
+interface SpaceOwner {
+  project?: string;
+  pid?: number;
+  task?: string;
+}
+
+/** Lane spaces of `projectDir` whose owning process is gone. */
+function deadSpaces(projectDir: string): { root: string; owner: SpaceOwner }[] {
+  const out: { root: string; owner: SpaceOwner }[] = [];
+  for (const name of readdirSync(tmpdir())) {
+    if (!name.startsWith(LANE_PREFIX)) continue;
+    const root = join(tmpdir(), name);
+    let owner: SpaceOwner;
+    try {
+      owner = JSON.parse(readFileSync(join(root, 'owner.json'), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (owner.project === projectDir && typeof owner.pid === 'number' && !alive(owner.pid))
+      out.push({ root, owner });
+  }
+  return out;
 }
 
 const alive = (pid: number): boolean => {
@@ -170,19 +222,12 @@ const alive = (pid: number): boolean => {
  * Tears down and removes every lane space of `projectDir` whose owning process is gone — a lane
  * killed mid-run. Spaces of a live process are its running lanes and are left alone.
  */
-export function cleanOrphanSpaces(projectDir: string): string[] {
+export function cleanOrphanSpaces(projectDir: string, keep?: (task: string) => boolean): string[] {
   const recipe = loadRecipe(projectDir);
   const cleaned: string[] = [];
-  for (const name of readdirSync(tmpdir())) {
-    if (!name.startsWith(LANE_PREFIX)) continue;
-    const root = join(tmpdir(), name);
-    let owner: { project?: string; pid?: number };
-    try {
-      owner = JSON.parse(readFileSync(join(root, 'owner.json'), 'utf8'));
-    } catch {
-      continue;
-    }
-    if (owner.project !== projectDir || typeof owner.pid !== 'number' || alive(owner.pid)) continue;
+  for (const { root, owner } of deadSpaces(projectDir)) {
+    // A recipe that can bring a space back in line keeps it for its task's resume.
+    if (typeof recipe === 'object' && recipe.reuse && owner.task && keep?.(owner.task)) continue;
     if (typeof recipe === 'object') runStep(recipe.teardown, join(root, 'space'), projectDir);
     rmSync(root, { recursive: true, force: true });
     cleaned.push(root);
@@ -196,6 +241,8 @@ export function overlaps(a: LaneTask, b: LaneTask): boolean {
 }
 
 export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
+  // A weave that died mid-hand-back (any process, any time) is caught before this batch lands.
+  checkDeadWeave(opts.projectDir, opts.fileRepairTask);
   const { lanes } = laneCapacity(opts.projectDir, opts.wanted);
   const recipe = lanes > 1 ? loadRecipe(opts.projectDir) : undefined;
   const isolated = typeof recipe === 'object' ? recipe : undefined;
@@ -204,7 +251,19 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   const results: LaneResult[] = [];
   const maxAttempts = opts.maxAttempts ?? 2;
   const attempts = new Map<string, number>();
-  const emit = (lane: LaneName, id: string, phase: 'start' | 'end') => opts.onEvent?.({ lane, id, phase });
+  const emit = (lane: LaneName, id: string, phase: 'start' | 'end') =>
+    opts.onEvent?.({ lane, id, phase });
+  /** Output of a recipe step that only reports (conflict, origin); a failing one switches parallel off. */
+  const listed = (name: 'conflict' | 'origin', cmd: string, space: string): string => {
+    const r = runStep(cmd, space, opts.projectDir);
+    if (!r.ok)
+      reportHandBackFailure(
+        opts.projectDir,
+        `recipe ${name} step failed:\n\n${r.out.trim()}`,
+        opts.fileRepairTask,
+      );
+    return r.out;
+  };
   const validations = new Map<string, number>();
   const judge = async (task: LaneTask, cwd: string): Promise<boolean | undefined> => {
     if (!opts.validate) return undefined;
@@ -240,27 +299,38 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   const weaveConflict = async (task: LaneTask, space: string, since: number) => {
     const src = opts.projectDir;
     const candidates = [...landed.slice(since), task];
-    const paths = runStep(isolated!.conflict, space, src).out.trim();
+    const paths = listed('conflict', isolated!.conflict, space).trim();
     lane.current = { taskId: task.id, kind: 'resolution' };
     let gaps: string[] | undefined;
     for (let reviews = 1; ; reviews++) {
       await opts.weave!({ tasks: candidates, space, paths, ...(gaps ? { gaps } : {}) });
       // Involved = tasks whose landed code the resolution rewrites (recipe `origin`), not a guess.
-      const tasks = isolated!.origin ? involvedFromOrigin(runStep(isolated!.origin, space, src).out, landed, task) : candidates;
+      const tasks = isolated!.origin
+        ? involvedFromOrigin(listed('origin', isolated!.origin, space), landed, task)
+        : candidates;
       // Touched = paths the resolved space still changes against the source.
-      const changed = runStep(isolated!.conflict, space, src).out.split('\n').map(p => p.trim()).filter(Boolean);
-      const plan = planReview(tasks, task, changed, check => runStep(`cd "$GUIDE_SPACE" && ${check}`, space, src).ok);
+      const changed = listed('conflict', isolated!.conflict, space)
+        .split('\n')
+        .map(p => p.trim())
+        .filter(Boolean);
+      const plan = planReview(
+        tasks,
+        task,
+        changed,
+        check => runStep(`cd "$GUIDE_SPACE" && ${check}`, space, src).ok,
+      );
       emit('validate', task.id, 'start');
       const v = await opts.reviewResolution!({ tasks, space, plan });
       emit('validate', task.id, 'end');
       const resolution = { involved: tasks.map(t => t.id), reviews };
       // A touched AC no test covers blocks acceptance: the resolution goes back to the weaver.
       const blocked = blockedGaps(plan);
-      if (v.accept && blocked.length) v.accept = false, v.gaps = [...(v.gaps ?? []), ...blocked];
+      if (v.accept && blocked.length)
+        ((v.accept = false), (v.gaps = [...(v.gaps ?? []), ...blocked]));
       if (v.accept) {
         const r = runStep(isolated!.contribute, space, src);
         if (r.ok || reviews >= maxAttempts) return { ...r, resolution, reopened: false };
-        gaps = [`resolution did not land: ${runStep(isolated!.conflict, space, src).out.trim()}`];
+        gaps = [`resolution did not land: ${listed('conflict', isolated!.conflict, space).trim()}`];
         continue;
       }
       if (v.ask) {
@@ -280,7 +350,8 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
         // The reopened task's parent ACs lose the coverage it gave them: the parent waits on it again.
         const broken = tasks.find(t => t.id === v.incompatible);
         const uncovered = broken ? parentAcsOf(broken) : [];
-        if (broken?.parent && uncovered.length) opts.onCoverageLost?.({ parent: broken.parent, child: broken.id, acs: uncovered });
+        if (broken?.parent && uncovered.length)
+          opts.onCoverageLost?.({ parent: broken.parent, child: broken.id, acs: uncovered });
         return { ok: false, out: '', resolution, reopened: v.incompatible === task.id, uncovered };
       }
       if (reviews >= maxAttempts) return { ok: false, out: '', resolution, reopened: false };
@@ -289,88 +360,160 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   };
 
   const runOne = async (task: LaneTask): Promise<void> => {
+    // Running again means its question was answered: it is no longer held.
+    const at = lane.held.indexOf(task.id);
+    if (at >= 0) lane.held.splice(at, 1);
+    if (lane.question && !lane.question.tasks.some(t => lane.held.includes(t)))
+      lane.question = undefined;
     if (!isolated) {
       emit('task', task.id, 'start');
       await opts.spawn(task, opts.projectDir);
       emit('task', task.id, 'end');
-      results.push(verdict({ id: task.id, cwd: opts.projectDir }, await judge(task, opts.projectDir)));
+      results.push(
+        verdict({ id: task.id, cwd: opts.projectDir }, await judge(task, opts.projectDir)),
+      );
       return;
     }
-    const root = mkdtempSync(join(tmpdir(), LANE_PREFIX));
+    // A space a killed lane left for this task is taken back and brought in line (recipe `reuse`).
+    const left = isolated.reuse
+      ? deadSpaces(opts.projectDir).find(d => d.owner.task === task.id)
+      : undefined;
+    const root = left?.root ?? mkdtempSync(join(tmpdir(), LANE_PREFIX));
     // Owner record: a lane killed with its process leaves this behind for `cleanOrphanSpaces`.
-    writeFileSync(join(root, 'owner.json'), JSON.stringify({ project: opts.projectDir, pid: process.pid }));
+    writeFileSync(
+      join(root, 'owner.json'),
+      JSON.stringify({
+        project: opts.projectDir,
+        pid: opts.ownerPid ?? process.pid,
+        task: task.id,
+      }),
+    );
     const space = join(root, 'space');
     const since = landed.length;
+    // Any recipe step failing is a switch-off trigger, like a broken hand-back.
+    const must = (name: string, cmd: string) => {
+      const r = runStep(cmd, space, opts.projectDir);
+      if (r.ok) return;
+      reportHandBackFailure(
+        opts.projectDir,
+        `Task ${task.id}: recipe ${name} step failed.\n\n${r.out.trim()}`,
+        opts.fileRepairTask,
+      );
+      throw new Error(`lane ${name} failed for ${task.id}: ${r.out.trim()}`);
+    };
+    // Teardown failing still switches off, but the change already landed: no throw.
+    const teardown = () => {
+      try {
+        must('teardown', isolated.teardown);
+      } catch {}
+    };
+    let keep = false;
     try {
-      const s = runStep(isolated.setup, space, opts.projectDir);
-      if (!s.ok) {
-        // A recipe step failing is a switch-off trigger, like a broken hand-back.
-        reportHandBackFailure(opts.projectDir, `Task ${task.id}: recipe setup step failed.\n\n${s.out.trim()}`, opts.fileRepairTask);
-        throw new Error(`lane setup failed for ${task.id}: ${s.out.trim()}`);
-      }
+      if (left) must('reuse', isolated.reuse!);
+      else must('setup', isolated.setup);
       emit('task', task.id, 'start');
-      await opts.spawn(task, space);
+      try {
+        await opts.spawn(task, space);
+      } catch (e) {
+        keep = !!opts.keepSpaceOnError;
+        throw e;
+      }
       emit('task', task.id, 'end');
+      // Safe point: the space catches up with the source before its own check, never mid-edit.
+      if (isolated.reuse) must('reuse', isolated.reuse);
       const approved = await judge(task, space);
       if (approved === false) {
         results.push(verdict({ id: task.id, cwd: space }, false));
-        runStep(isolated.teardown, space, opts.projectDir);
+        teardown();
         return;
       }
       // A refused land leaves the source as it was; the task reruns from the source as it is now.
       const c = await serial(task.id, () => {
         emit('weave', task.id, 'start');
         // Clean landing: affected checks rerun in the space first; red = the change does not land.
-        if (isolated.rerun) {
-          const g = runStep(isolated.rerun, space, opts.projectDir);
+        // No `rerun` step: the task's own recorded proof checks are its affected checks.
+        const checks = isolated.rerun
+          ? [isolated.rerun]
+          : (task.proofs ?? []).flatMap(p => (p.check ? [`cd "$GUIDE_SPACE" && ${p.check}`] : []));
+        for (const cmd of checks) {
+          const g = runStep(cmd, space, opts.projectDir);
           if (!g.ok) {
             emit('weave', task.id, 'end');
-            return Promise.resolve({ ...g, resolution: undefined, reopened: undefined, held: undefined, red: true });
+            return Promise.resolve({
+              ...g,
+              resolution: undefined,
+              reopened: undefined,
+              held: undefined,
+              red: true,
+            });
           }
         }
         markLanding(opts.projectDir, task.id);
         let r = runStep(isolated.contribute, space, opts.projectDir);
         if (!r.ok && isolated.resolve && runStep(isolated.resolve, space, opts.projectDir).ok)
           r = runStep(isolated.contribute, space, opts.projectDir);
-        if (!r.ok && runStep(isolated.conflict, space, opts.projectDir).out.trim() === '') {
+        if (!r.ok && listed('conflict', isolated!.conflict, space).trim() === '') {
           clearLanding(opts.projectDir);
-          reportHandBackFailure(opts.projectDir, `Task ${task.id}: hand-back exited non-zero and no conflicting path was named.\n\n${r.out.trim()}`, opts.fileRepairTask);
+          reportHandBackFailure(
+            opts.projectDir,
+            `Task ${task.id}: hand-back exited non-zero and no conflicting path was named.\n\n${r.out.trim()}`,
+            opts.fileRepairTask,
+          );
           emit('weave', task.id, 'end');
-          return Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined, broken: true });
+          return Promise.resolve({
+            ...r,
+            resolution: undefined,
+            reopened: undefined,
+            held: undefined,
+            broken: true,
+          });
         }
         clearLanding(opts.projectDir);
         // No task landed since this space was made: the other side is an edit made outside the harness.
         if (!r.ok && landed.length === since) {
           emit('weave', task.id, 'end');
           return (async () => {
-            const paths = runStep(isolated.conflict, space, opts.projectDir).out.trim();
+            const paths = listed('conflict', isolated!.conflict, space).trim();
             const ask = `Task ${task.id} changes ${paths.split('\n').join(', ')}, which was also edited outside the harness. Keep the outside edit and reopen the task, or let the task's change replace it?`;
             const ids = [task.id];
             if (opts.questions) await addLaneQuestion(opts.questions, { ask, tasks: ids });
             if (!lane.held.includes(task.id)) lane.held.push(task.id);
             lane.question = { ask, tasks: ids };
-            return { ok: false, out: r.out, resolution: undefined, reopened: undefined, held: true, outside: true };
+            return {
+              ok: false,
+              out: r.out,
+              resolution: undefined,
+              reopened: undefined,
+              held: true,
+              outside: true,
+            };
           })();
         }
-        const woven = !r.ok && opts.weave && opts.reviewResolution ? weaveConflict(task, space, since) : undefined;
+        const woven =
+          !r.ok && opts.weave && opts.reviewResolution
+            ? weaveConflict(task, space, since)
+            : undefined;
         emit('weave', task.id, 'end');
-        return woven ?? Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined });
+        return (
+          woven ??
+          Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined })
+        );
       });
       if ('red' in c) {
         // Its checks went red on the synced space: the approval no longer holds, the task reopens.
         results.push({ ...verdict({ id: task.id, cwd: space }, approved), reopened: true });
         opts.onReopen?.(task.id);
-        runStep(isolated.teardown, space, opts.projectDir);
+        teardown();
         return;
       }
       if ('broken' in c) {
         results.push({ ...verdict({ id: task.id, cwd: space }, approved), handBackFailed: true });
-        runStep(isolated.teardown, space, opts.projectDir);
+        teardown();
         return;
       }
       if ('outside' in c) {
         results.push({ ...verdict({ id: task.id, cwd: space }, approved), held: true });
-        runStep(isolated.teardown, space, opts.projectDir);
+        teardown();
         return;
       }
       if (c.resolution) {
@@ -380,10 +523,10 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
         if (uncovered?.length) result.uncovered = uncovered;
         if (c.held) result.held = true;
         else if (c.reopened) result.reopened = true;
-        else if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
+        else if (!c.ok) result.conflict = listed('conflict', isolated!.conflict, space).trim();
         else landed.push(task);
         results.push(result);
-        runStep(isolated.teardown, space, opts.projectDir);
+        teardown();
         return;
       }
       const n = (attempts.get(task.id) ?? 0) + 1;
@@ -393,12 +536,12 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       else {
         const result = verdict({ id: task.id, cwd: space }, approved);
         if (n > 1) result.requeued = n - 1;
-        if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
+        if (!c.ok) result.conflict = listed('conflict', isolated!.conflict, space).trim();
         results.push(result);
       }
-      runStep(isolated.teardown, space, opts.projectDir);
+      teardown();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      if (!keep) rmSync(root, { recursive: true, force: true });
     }
   };
 

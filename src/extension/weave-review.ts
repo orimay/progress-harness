@@ -4,13 +4,15 @@
  */
 import type { LaneTask, ResolutionVerdict, WeaveRequest } from '../engine/lane-pool.ts';
 import type { AcRef, ReviewPlan } from '../engine/resolution-review.ts';
+import { RECIPE_BLOCK } from '../engine/parallel-brief.ts';
 
 export type AgentRun = (brief: string, cwd: string) => Promise<string>;
 
 const taskBlock = (t: LaneTask): string =>
   [`- ${t.id}`, ...(t.acs ?? []).map((a, i) => `    AC ${i + 1}: ${a}`)].join('\n');
 
-const acLine = (a: AcRef): string => `- ${a.task} AC ${a.ac}: ${a.text}${a.via ? ` (via ${a.via})` : ''}`;
+const acLine = (a: AcRef): string =>
+  `- ${a.task} AC ${a.ac}: ${a.text}${a.via ? ` (via ${a.via})` : ''}`;
 
 export function weaveBrief(req: WeaveRequest): string {
   return [
@@ -27,6 +29,8 @@ export function weaveBrief(req: WeaveRequest): string {
       ? ['', 'Last review sent it back. Close each gap:', ...req.gaps.map(g => `- ${g}`)]
       : []),
     '',
+    "Never settle another lane's change outside this weave.",
+    RECIPE_BLOCK,
     'Done when conflict gone and all listed criteria still hold. Then return.',
   ].join('\n');
 }
@@ -40,7 +44,9 @@ export function reviewBrief(tasks: LaneTask[], plan: ReviewPlan): string {
     '',
     'Judge each, with fresh proof you run yourself:',
     ...(plan.judge.length ? plan.judge.map(acLine) : ['- (none)']),
-    ...(plan.promoted.length ? ['', 'Old proof went red here, judge hard:', ...plan.promoted.map(acLine)] : []),
+    ...(plan.promoted.length
+      ? ['', 'Old proof went red here, judge hard:', ...plan.promoted.map(acLine)]
+      : []),
     '',
     'Last line of your answer is ONE line: VERDICT then one JSON object, nothing after.',
     '  all hold: VERDICT {"accept":true}',

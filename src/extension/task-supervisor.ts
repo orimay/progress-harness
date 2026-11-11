@@ -68,15 +68,29 @@
  * one of those events rather than burning a tick a second on it.
  */
 import { RecordId, type Surreal } from 'surrealdb';
+import type { ReviewPlan } from '../engine/resolution-review.ts';
+import type { ParallelView } from '../shared/protocol.ts';
 import type { WorkerFootprint } from './agent-runtime.ts';
 import type { AdoptedRun, WorkerClaim } from './worker-registry.ts';
+import { laneCapacity } from '../engine/isolation-recipe.ts';
+import {
+  type LaneTask,
+  overlaps,
+  type ResolutionVerdict,
+  checkDeadWeave,
+  cleanOrphanSpaces,
+  runLanes,
+  WeaveLane,
+  type WeaveRequest,
+} from '../engine/lane-pool.ts';
+import { parallelStatus, recordSetupCost } from '../engine/parallel-guard.ts';
 import { msOf, type TaskRecord } from '../tracker/db/schema.ts';
-import type { ParallelView } from '../shared/protocol.ts';
 import {
   getTask,
   hasOpenQuestion,
   IN_PROGRESS_QUERY,
   insertTask,
+  LIVE_TASKS_QUERY,
   isBlocked,
   listActiveTasks,
   nextLeaf,
@@ -88,19 +102,6 @@ import { justCloseNote } from '../tracker/dx-notes.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 import { SERVER_ERROR_WAIT_MS } from './server-error.ts';
-import { laneCapacity } from '../engine/isolation-recipe.ts';
-import { parallelStatus, recordSetupCost } from '../engine/parallel-guard.ts';
-import {
-  type LaneTask,
-  overlaps,
-  type ResolutionVerdict,
-  checkDeadWeave,
-  cleanOrphanSpaces,
-  runLanes,
-  WeaveLane,
-  type WeaveRequest,
-} from '../engine/lane-pool.ts';
-import type { ReviewPlan } from '../engine/resolution-review.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -205,7 +206,11 @@ export interface TaskSupervisorDeps {
    */
   weave?: (req: WeaveRequest) => Promise<void>;
   /** Validate lane for a resolution: ONE review judged against the ACs of every involved task. */
-  reviewResolution?: (req: { tasks: LaneTask[]; space: string; plan: ReviewPlan }) => Promise<ResolutionVerdict>;
+  reviewResolution?: (req: {
+    tasks: LaneTask[];
+    space: string;
+    plan: ReviewPlan;
+  }) => Promise<ResolutionVerdict>;
   /**
    * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
    * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
@@ -969,7 +974,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     await setTaskState(db, new RecordId('task', id.replace(/^task:/, '')), 'open');
   };
   const fileRepairTask = async (t: { summary: string; ask: string }): Promise<string> => {
-    const row = await insertTask(await deps.connect(), { title: t.ask, summary: t.summary, verify: 'Recipe self-test passes and parallel is on again, or an impossible-verdict is recorded.' });
+    const row = await insertTask(await deps.connect(), {
+      title: t.ask,
+      summary: t.summary,
+      verify:
+        'Recipe self-test passes and parallel is on again, or an impossible-verdict is recorded.',
+    });
     return String(row.id);
   };
   const spawnInLane = async (task: TaskRecord): Promise<TaskSpawn> => {
@@ -993,27 +1003,35 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         const db = await deps.connect();
         const row = await getTask(db, task.id).catch(() => undefined);
         if (!row) return;
-        const parent = row.parent ? await getTask(db, row.parent).catch(() => undefined) : undefined;
+        const parent = row.parent
+          ? await getTask(db, row.parent).catch(() => undefined)
+          : undefined;
         Object.assign(lane, laneTaskOf(row, parent ?? undefined));
       },
       // task -> validate -> weave: a completed change is judged in its space before it lands.
-      ...(lanes > 1 && deps.awaitVerdict && {
-        validate: async (_: LaneTask, cwd: string) => {
-          const row = await getTask(await deps.connect(), task.id);
-          return row?.state === 'validating' ? deps.awaitVerdict!(row, cwd) : undefined;
-        },
-      }),
-      ...(deps.weave && deps.reviewResolution && {
-        weave: deps.weave,
-        reviewResolution: deps.reviewResolution,
-      }),
+      ...(lanes > 1 &&
+        deps.awaitVerdict && {
+          validate: async (_: LaneTask, cwd: string) => {
+            const row = await getTask(await deps.connect(), task.id);
+            return row?.state === 'validating' ? deps.awaitVerdict!(row, cwd) : undefined;
+          },
+        }),
+      ...(deps.weave &&
+        deps.reviewResolution && {
+          weave: deps.weave,
+          reviewResolution: deps.reviewResolution,
+        }),
       // A call only the user can make lands in the tracker's lane_question table.
       ...(lanes > 1 && { questions: await deps.connect() }),
     });
     if (result?.reopened || result?.held) return outcome;
     // Its change could not land even on a fresh source: the source is untouched, and the task goes
     // back to the queue, uncounted, to run again on whatever the source holds by then.
-    if (result?.conflict !== undefined && outcome !== TaskSpawn.crashed && outcome !== TaskSpawn.serverDown)
+    if (
+      result?.conflict !== undefined &&
+      outcome !== TaskSpawn.crashed &&
+      outcome !== TaskSpawn.serverDown
+    )
       return TaskSpawn.rerouted;
     return outcome;
   };
@@ -1113,7 +1131,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     /** The board's view of parallel lanes: task lanes running now and the weave lane. */
     parallelView: () => ({
       lanes,
-      taskLanes: [...running.entries()].map(([taskId, t]) => ({ taskId, ...(t.summary && { summary: t.summary }) })),
+      taskLanes: [...running.entries()].map(([taskId, t]) => ({
+        taskId,
+        ...(t.summary && { summary: t.summary }),
+      })),
       weave: {
         queue: [...weaveLane.queue],
         ...(weaveLane.current && { current: { ...weaveLane.current } }),
@@ -1130,8 +1151,16 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         checkDeadWeave(deps.projectDir, fileRepairTask);
         const cap = laneCapacity(deps.projectDir, deps.lanes ?? 1);
         lanes = cap.lanes;
-        if (cap.failure === undefined && cap.setupCostMs !== undefined) recordSetupCost(deps.projectDir, cap.setupCostMs);
-        cleanOrphanSpaces(deps.projectDir);
+        if (cap.failure === undefined && cap.setupCostMs !== undefined)
+          recordSetupCost(deps.projectDir, cap.setupCostMs);
+        // A killed lane's space is kept for its task while that task is still live (recipe `reuse`).
+        const dir = deps.projectDir;
+        void deps
+          .connect()
+          .then(db => db.query<[TaskRecord[]]>(LIVE_TASKS_QUERY))
+          .then(([rows]) => new Set((rows ?? []).map(t => String(t.id))))
+          .catch(() => new Set<string>())
+          .then(live => cleanOrphanSpaces(dir, id => live.has(id)));
       }
       setState(TaskState.idle, 'task supervisor started');
       attachAndSelect();

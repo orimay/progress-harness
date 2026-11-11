@@ -1,15 +1,17 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { laneCapacity, RECIPE_PATH } from './isolation-recipe.ts';
+import { recordSetupCost } from './parallel-guard.ts';
 import { useTestTimeout } from './test-timeout.ts';
 
 useTestTimeout();
 
 /** Recipe that keeps a base snapshot per space and refuses a contribute where source moved too. */
 const MERGING = {
-  setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+  setup:
+    'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
   contribute:
     'cd "$GUIDE_SPACE" && for f in *; do if ! cmp -s "$f" "$GUIDE_SPACE.base/$f" && ! cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f"; then exit 1; fi; done; cp -R "$GUIDE_SPACE/." "$GUIDE_SOURCE"',
   conflict:
@@ -28,7 +30,11 @@ function project(recipe?: unknown): string {
   const dir = mkdtempSync(join(tmpdir(), 'iso-recipe-'));
   if (recipe !== undefined) {
     mkdirSync(join(dir, '.guide'), { recursive: true });
-    writeFileSync(join(dir, RECIPE_PATH), typeof recipe === 'string' ? recipe : JSON.stringify(recipe));
+    writeFileSync(
+      join(dir, RECIPE_PATH),
+      typeof recipe === 'string' ? recipe : JSON.stringify(recipe),
+    );
+    recordSetupCost(dir, 1);
   }
   return dir;
 }
@@ -39,6 +45,14 @@ describe('laneCapacity', () => {
     expect(r.lanes).toBe(4);
     expect(r.setupCostMs).toBeGreaterThan(0);
     expect(r.failure).toBeUndefined();
+  });
+
+  it('a passing recipe with no self-test pass on record runs 1 lane, as the parallel page says off', () => {
+    const dir = project(MERGING);
+    rmSync(join(dir, '.guide', 'parallel-state.json'));
+    const r = laneCapacity(dir, 4);
+    expect(r.lanes).toBe(1);
+    expect(r.failure).toMatch(/self-test/);
   });
 
   it('missing recipe reports exactly 1 lane', () => {

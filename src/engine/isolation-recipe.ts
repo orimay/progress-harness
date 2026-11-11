@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 /**
  * Isolation recipe: how a project gives each task lane its own working space. The project (or an
  * agent, through the tracker) keeps it at `RECIPE_PATH` as JSON, one shell command per step:
@@ -14,9 +17,6 @@
  * any lane beyond the first is allowed, the recipe must pass `selfTest` on a scratch source.
  */
 import { spawnSync } from '../shared/low-priority.ts';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { parallelStatus } from './parallel-guard.ts';
 
 export const RECIPE_PATH = join('.guide', 'isolation-recipe.json');
@@ -55,7 +55,7 @@ export function loadRecipe(projectDir: string): IsolationRecipe | string {
   }
   if (typeof raw !== 'object' || raw === null) return 'recipe is not an object';
   const rec = raw as Record<string, unknown>;
-  const missing = REQUIRED.filter((k) => typeof rec[k] !== 'string' || rec[k] === '');
+  const missing = REQUIRED.filter(k => typeof rec[k] !== 'string' || rec[k] === '');
   if (missing.length) return `recipe lacks step(s): ${missing.join(', ')}`;
   return rec as unknown as IsolationRecipe;
 }
@@ -69,14 +69,17 @@ export function runStep(cmd: string, space: string, source: string): { ok: boole
   return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
 
-const read = (f: string): string | undefined => (existsSync(f) ? readFileSync(f, 'utf8') : undefined);
+const read = (f: string): string | undefined =>
+  existsSync(f) ? readFileSync(f, 'utf8') : undefined;
 
 /**
  * Scratch source with one file; two spaces change that file differently. First contribute must
  * land, second must be refused and `conflict` must name the file. A plain folder copy lets the
  * second overwrite the first, so it fails here.
  */
-export function selfTest(recipe: IsolationRecipe): { ok: true; setupCostMs: number } | { ok: false; failure: string; setupCostMs?: number } {
+export function selfTest(
+  recipe: IsolationRecipe,
+): { ok: true; setupCostMs: number } | { ok: false; failure: string; setupCostMs?: number } {
   const root = mkdtempSync(join(tmpdir(), 'guide-iso-selftest-'));
   const source = join(root, 'source');
   const a = join(root, 'space-a');
@@ -91,19 +94,41 @@ export function selfTest(recipe: IsolationRecipe): { ok: true; setupCostMs: numb
       const r = runStep(recipe.setup, space, source);
       costs.push(performance.now() - t0);
       if (!r.ok) return { ok: false, failure: `setup failed: ${r.out.trim()}` };
-      if (read(join(space, file)) !== 'base\n') return { ok: false, failure: 'setup did not bring the source file into the space' };
+      if (read(join(space, file)) !== 'base\n')
+        return { ok: false, failure: 'setup did not bring the source file into the space' };
     }
     const setupCostMs = costs.reduce((s, c) => s + c, 0) / costs.length;
     writeFileSync(join(a, file), 'from a\n');
     writeFileSync(join(b, file), 'from b\n');
     const ca = runStep(recipe.contribute, a, source);
-    if (!ca.ok) return { ok: false, setupCostMs, failure: `contribute failed on a clean change: ${ca.out.trim()}` };
-    if (read(join(source, file)) !== 'from a\n') return { ok: false, setupCostMs, failure: 'contribute exited 0 but the change is not in the source' };
+    if (!ca.ok)
+      return {
+        ok: false,
+        setupCostMs,
+        failure: `contribute failed on a clean change: ${ca.out.trim()}`,
+      };
+    if (read(join(source, file)) !== 'from a\n')
+      return {
+        ok: false,
+        setupCostMs,
+        failure: 'contribute exited 0 but the change is not in the source',
+      };
     const cb = runStep(recipe.contribute, b, source);
-    if (cb.ok) return { ok: false, setupCostMs, failure: 'conflict not detected: overlapping contribute exited 0' };
-    if (read(join(source, file)) !== 'from a\n') return { ok: false, setupCostMs, failure: 'conflicting contribute changed the source' };
+    if (cb.ok)
+      return {
+        ok: false,
+        setupCostMs,
+        failure: 'conflict not detected: overlapping contribute exited 0',
+      };
+    if (read(join(source, file)) !== 'from a\n')
+      return { ok: false, setupCostMs, failure: 'conflicting contribute changed the source' };
     const cf = runStep(recipe.conflict, b, source);
-    if (!cf.out.includes(file)) return { ok: false, setupCostMs, failure: `conflict step did not name ${file}: ${cf.out.trim()}` };
+    if (!cf.out.includes(file))
+      return {
+        ok: false,
+        setupCostMs,
+        failure: `conflict step did not name ${file}: ${cf.out.trim()}`,
+      };
     for (const space of [a, b]) {
       const t = runStep(recipe.teardown, space, source);
       if (!t.ok) return { ok: false, setupCostMs, failure: `teardown failed: ${t.out.trim()}` };
@@ -116,10 +141,23 @@ export function selfTest(recipe: IsolationRecipe): { ok: true; setupCostMs: numb
 
 /** Lanes the project may run: `wanted` only with a recipe that passes self-test, else 1. */
 export function laneCapacity(projectDir: string, wanted: number): LaneCapacity {
-  if (!parallelStatus(projectDir).parallel) return { lanes: 1, failure: 'parallel off after a hand-back failure' };
+  const status = parallelStatus(projectDir);
+  if (status.impossible !== undefined)
+    return { lanes: 1, failure: `parallel judged impossible here: ${status.impossible}` };
+  if (!status.parallel) return { lanes: 1, failure: 'parallel off after a hand-back failure' };
   const recipe = loadRecipe(projectDir);
   if (typeof recipe === 'string') return { lanes: 1, failure: recipe };
+  if (status.setupCostMs === undefined)
+    return {
+      lanes: 1,
+      failure: 'no passing self-test recorded: research or repair must pass it first',
+    };
   const t = selfTest(recipe);
-  if (!t.ok) return { lanes: 1, failure: t.failure, ...(t.setupCostMs !== undefined && { setupCostMs: t.setupCostMs }) };
+  if (!t.ok)
+    return {
+      lanes: 1,
+      failure: t.failure,
+      ...(t.setupCostMs !== undefined && { setupCostMs: t.setupCostMs }),
+    };
   return { lanes: Math.max(1, wanted), setupCostMs: t.setupCostMs };
 }

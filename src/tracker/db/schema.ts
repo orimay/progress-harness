@@ -1,6 +1,6 @@
-import { SEED } from '../recipes/seed.ts';
-import { createHash } from 'node:crypto';
 import type { DateTime, RecordId, Surreal } from 'surrealdb';
+import { createHash } from 'node:crypto';
+import { SEED } from '../recipes/seed.ts';
 
 /**
  * What a `datetime` column actually is on the JS side: SurrealDB's own `DateTime`, never a
@@ -626,7 +626,7 @@ export interface PersistedAcCheck {
    * verification instead of checked here. `checked`/`result` then say whose and what it showed. */
   subtask?: string;
   /** The proof exception this entry named instead of a run (1, 2, 4 or 5 — see `READ_EXCEPTIONS`). */
-  exception?: number;  /** Where the running product reaches the code this criterion is about (`complete`'s wiring gate). */
+  exception?: number /** Where the running product reaches the code this criterion is about (`complete`'s wiring gate). */;
   reachedFrom?: string;
   /** Instead of `reachedFrom`: why the criterion is not about what the product does. */
   noEntryPoint?: string;
@@ -1702,6 +1702,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ask         ON lane_question TYPE string;
   DEFINE FIELD IF NOT EXISTS tasks       ON lane_question TYPE array<record<task>> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS answer      ON lane_question TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS qid         ON lane_question TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS answered_at ON lane_question TYPE option<datetime>;
   DEFINE FIELD OVERWRITE     created_at  ON lane_question TYPE datetime VALUE $before OR $value OR time::now();
 
