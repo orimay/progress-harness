@@ -19,7 +19,7 @@ describe('lane task carries covers and proofs from verification records', () => 
     parent: 'task:p' as never,
     acs: ['a', 'b', 'c'],
     ac_checks: [
-      { ac: 1, checked: 'npx vitest run src/a/b.test.ts', result: 'ok', reachedFrom: 'src/a/main.ts' },
+      { ac: 1, checked: 'run-tests src/a/b.test.ts', result: 'ok', reachedFrom: 'src/a/main.ts' },
       { ac: 2, checked: 'read src/x.ts:1-5', result: 'ok', exception: 2 },
       { ac: 3, checked: 'look at panel', result: 'ok', judgement: 'visual' },
     ],
@@ -34,7 +34,7 @@ describe('lane task carries covers and proofs from verification records', () => 
 
   it('proofs keep a rerunnable check, drop it for reads and judgements, collect paths', () => {
     expect(laneTaskOf(child, parent).proofs).toEqual([
-      { ac: 1, check: 'npx vitest run src/a/b.test.ts', files: ['src/a/b.test.ts', 'src/a/main.ts'] },
+      { ac: 1, check: 'run-tests src/a/b.test.ts', files: ['src/a/b.test.ts', 'src/a/main.ts'] },
       { ac: 2, files: ['src/x.ts'] },
       { ac: 3, files: [] },
     ]);
