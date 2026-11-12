@@ -1085,6 +1085,7 @@
           <button
             type="button"
             data-lane-setting
+            title="Open the setting that sets how many task lanes run at once"
             @click="$emit('openLaneSetting')"
           >
             Change lane count
