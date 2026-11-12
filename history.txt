@@ -8,3 +8,13 @@ SELECT meta::id(id) AS id, sort_order, priority FROM task WHERE parent IS NONE A
 SELECT meta::id(id) AS id, sort_order FROM task WHERE parent IS NONE AND state NOT IN ['done','archived'] AND priority IS NONE ORDER BY sort_order DESC LIMIT 1;
 SELECT id, processed_at, addressed_at, verdict_reason, verdict_by, acs, guidance, guidance_scope FROM message:h2enhrpjtm2m3ijqyd5z; SELECT id, tags, source, created_at, string::slice(text,0,80) AS t FROM topic_entry WHERE created_at > d'2026-10-03T09:50:00Z';
 SELECT id, processed_at, addressed_at, verdict_reason, verdict_by, acs, guidance FROM message:h2enhrpjtm2m3ijqyd5z; SELECT * OMIT embedding FROM topic WHERE created_at > d'2026-10-03T09:50:00Z';
+DEFINE TABLE message SCHEMALESS; DEFINE FIELD prev ON message TYPE option<record<message>> REFERENCE; CREATE message:a; CREATE message:b SET prev=message:a; CREATE message:c SET prev=message:b;
+SELECT VALUE id FROM message WHERE array::len(<~(message FIELD prev)) = 0;
+LET $h = message:c; SELECT * FROM $h.{..2+collect}(.prev);
+SELECT * FROM message:c.{..2+collect}(.prev);
+RETURN message:c.{..2+collect}(.prev);
+LET $head = (SELECT * FROM message:c)[0]; SELECT * FROM $head.id.{..2+collect}(.prev);
+LET $head = (SELECT * FROM message:c)[0]; RETURN IF $head = NONE THEN [] ELSE array::reverse(array::concat([$head], (SELECT * FROM message:c.{..2+collect}(.prev)))) END;
+LET $head = (SELECT * FROM message:c)[0]; RETURN IF $head = NONE THEN [] ELSE (SELECT * FROM $head.id.{..2+collect}(.prev)) END;
+LET $head = (SELECT * FROM message:c)[0]; LET $walk = $head.id.{..2+collect}(.prev); RETURN IF $head = NONE THEN [] ELSE array::reverse(array::concat([$head], (SELECT * FROM $walk))) END;
+LET $head = NONE; LET $walk = $head.id.{..2+collect}(.prev); RETURN IF $head = NONE THEN [] ELSE array::reverse(array::concat([$head], (SELECT * FROM $walk))) END;
