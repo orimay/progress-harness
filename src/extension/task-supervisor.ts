@@ -738,13 +738,14 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   // SELECT and lands on the same annotation repeatedly; replaying idle/held would spam the log AND
   // re-push a snapshot the Board already has. A NEW task line (`task worker on <id>`) still emits, because
   // its detail differs.
-  let last: { state: TaskState; detail: string } = {
+  // `topic`: a detail that only re-measures the same hold (the load number) is the same news.
+  let last: { state: TaskState; detail: string; topic?: string } = {
     state: TaskState.stopped,
     detail: '',
   };
-  const setState = (next: TaskState, detail: string): void => {
-    if (last.state === next && last.detail === detail) return;
-    last = { state: next, detail };
+  const setState = (next: TaskState, detail: string, topic?: string): void => {
+    if (last.state === next && (last.detail === detail || (topic !== undefined && last.topic === topic))) return;
+    last = { state: next, detail, ...(topic !== undefined && { topic }) };
     state = next;
     deps.onState?.(next, detail);
   };
@@ -931,6 +932,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         setState(
           TaskState.held,
           `holding the next spawn: machine busy (load ${busy.load.toFixed(0)}, over ${busy.threshold.toFixed(0)}) with ${busy.running} task worker(s) already running`,
+          'machine-busy',
         );
         lookAgainIn(recheckMs);
         return;

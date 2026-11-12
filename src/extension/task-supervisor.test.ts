@@ -284,6 +284,24 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
+  it('a busy-machine hold is said once, not again on every new load reading', async () => {
+    await insertTask(db, { title: 'a task on a load that moves', summary: 'moving load' }, NO_EMBED);
+    const rec = recorder();
+    let load = 40;
+    const said: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      loadHold: () => ({ load: load++, threshold: 15, running: 1 }),
+      exclusiveRecheckMs: 20,
+      onState: (_s, detail) => said.push(detail),
+    });
+    sup.start();
+    await until(() => load > 45);
+    expect(said.filter(d => d.includes('machine busy'))).toHaveLength(1);
+    await sup.stop();
+  });
+
   it('a long pending wait does not swallow a sooner busy re-check: a ready task is picked up once the machine frees', async () => {
     const other = await insertTask(
       db,
