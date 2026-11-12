@@ -8,6 +8,7 @@ import {
   editRecipe,
   parallelStatus,
   recordImpossible,
+  reportHandBackFailure,
   tryRepair,
   recordSetupCost,
 } from './parallel-guard.ts';
@@ -98,8 +99,25 @@ describe('hand-back failure', () => {
     const { dir } = await injectHandBackFailure();
     const r = tryRepair(dir);
     expect(r.parallel).toBe(true);
-    expect(parallelStatus(dir).repairTask).toBeUndefined();
     expect(laneCapacity(dir, 4).lanes).toBe(4);
+  });
+
+  it('repair keeps the hand-back evidence and repair task on disk', async () => {
+    const { dir } = await injectHandBackFailure();
+    expect(tryRepair(dir).parallel).toBe(true);
+    const disk = JSON.parse(readFileSync(join(dir, '.guide/parallel-state.json'), 'utf8'));
+    expect(disk.parallel).toBe(true);
+    expect(disk.repairTask).toBe('repair-1');
+    expect(disk.evidence).toContain('store locked');
+  });
+
+  it('a failure after a repair files a new repair task', async () => {
+    const { dir } = await injectHandBackFailure();
+    tryRepair(dir);
+    const filed: string[] = [];
+    reportHandBackFailure(dir, 'again', t => (filed.push(t.summary), 'repair-2'));
+    expect(filed).toHaveLength(1);
+    expect(parallelStatus(dir).repairTask).toBe('repair-2');
   });
 
   it('repair with a failing self-test keeps parallel off', async () => {

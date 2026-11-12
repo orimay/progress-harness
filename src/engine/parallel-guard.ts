@@ -87,10 +87,11 @@ export function reportHandBackFailure(
   fileTask?: (t: { summary: string; ask: string }) => string | Promise<string>,
 ): void {
   const s = load(dir);
+  const repairOpen = s.repairTask !== undefined && !s.parallel;
   s.parallel = false;
   s.evidence = evidence;
   const filed =
-    !s.repairTask && fileTask
+    !repairOpen && fileTask
       ? fileTask({
           summary: 'Repair isolation recipe: hand-back failed, parallel is off',
           ask: `A lane's hand-back failed without naming a conflict, so parallel lanes were switched off.\n\nEvidence:\n\n${evidence}\n\nMake the recipe self-test pass to switch parallel back on, or record why it cannot work here: see {"help":"parallel"}.`,
@@ -121,9 +122,12 @@ export function tryRepair(
   }
   const t = selfTest(recipe);
   if (!t.ok) return { parallel: s.parallel, retried: true, failure: t.failure };
+  // Evidence and repairTask stay: they tell why parallel last went off.
   save(dir, {
     history: s.history,
     researchTask: s.researchTask,
+    evidence: s.evidence,
+    repairTask: s.repairTask,
     parallel: true,
     setupCostMs: t.setupCostMs,
     setupCostAt: new Date().toISOString(),
