@@ -52,11 +52,12 @@ describe('the board before it has read anything', () => {
 describe('nothing that writes is reachable before the first snapshot', () => {
   it('holds the lane controls', () => {
     const panel = read('components/RightNowPanel.vue');
-    // Continue / Pause / Stop, and the per-lane "Look again" that unlatches a held lane — all four
+    // Continue / Pause / Stop, the per-lane "Look again" that unlatches a held lane, and the task
+    // lane count — all five
     // gated on the same flag. Each one also disables itself while its own write is unanswered
     // (`in-flight.ts`), so the flag is read out of a wider expression now; what this guards is
     // that none of them lost it.
-    expect(panel.match(/:disabled="[^"]*!boardReady[^"]*"/g)?.length).toBe(4);
+    expect(panel.match(/:disabled="[^"]*!boardReady[^"]*"/g)?.length).toBe(5);
     expect(panel).toContain(':disabled="props.lane.stopping || !boardReady || stopBusy"');
   });
 

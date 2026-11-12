@@ -68,21 +68,48 @@ describe('parallel lanes on the board', () => {
     expect(mode.textContent).toContain('build writes to a shared global cache');
   });
 
-  it('one lane: the reason (setting vs capacity) shows, and its button asks to change the setting', async () => {
-    const r = render(RightNowPanel, {
+  const lanePanel = (parallel: Record<string, unknown>) =>
+    render(RightNowPanel, {
       props: {
-        lane: {
-          ...EMPTY_BOARD.lane,
-          parallel: { on: false, lanesWhy: 'capacity: no passing self-test recorded', taskLanes: [], weave: { queue: [], held: [] } },
-        },
+        lane: { ...EMPTY_BOARD.lane, parallel: { taskLanes: [], weave: { queue: [], held: [] }, ...parallel } as never },
         agents: [],
         tasks: [],
         counts: EMPTY_BOARD.counts,
       },
     });
-    expect(r.container.querySelector('[data-lanes-why]')!.textContent).toContain('no passing self-test recorded');
-    await fireEvent.click(r.container.querySelector('[data-lane-setting]')!);
-    expect(r.emitted().openLaneSetting).toHaveLength(1);
+
+  it('one lane: the reason shows, and the lane count is set right there', async () => {
+    const r = lanePanel({ on: false, wanted: 1, lanesWhy: 'setting progressHarness.taskLanes is 1' });
+    expect(r.container.querySelector('[data-lanes-why]')!.textContent).toContain('taskLanes is 1');
+    const input = r.container.querySelector<HTMLInputElement>('[data-lane-count]')!;
+    expect(input.value).toBe('1');
+    await fireEvent.update(input, '3');
+    await fireEvent.change(input);
+    expect(r.emitted().setTaskLanes).toEqual([[3]]);
+  });
+
+  it('lane count while parallel is on: shows the wanted count, lowering emits it', async () => {
+    const r = lanePanel({ on: true, wanted: 4, taskLanes: [{ taskId: 'a' }, { taskId: 'b' }] });
+    const input = r.container.querySelector<HTMLInputElement>('[data-lane-count]')!;
+    expect(input.value).toBe('4');
+    await fireEvent.update(input, '1');
+    await fireEvent.change(input);
+    expect(r.emitted().setTaskLanes).toEqual([[1]]);
+  });
+
+  it('lane count rejects 0, negative, fractional, blank and unchanged values', async () => {
+    const r = lanePanel({ on: true, wanted: 2 });
+    const input = r.container.querySelector<HTMLInputElement>('[data-lane-count]')!;
+    for (const v of ['0', '-1', '1.5', '', '2']) {
+      await fireEvent.update(input, v);
+      await fireEvent.change(input);
+    }
+    expect(r.emitted().setTaskLanes).toBeUndefined();
+  });
+
+  it('no wanted count from the host: no lane-count input', () => {
+    const r = lanePanel({ on: false, lanesWhy: 'capacity: x' });
+    expect(r.container.querySelector('[data-lane-count]')).toBeNull();
   });
 
   it('one lane with no reason given: no reason line', () => {

@@ -411,7 +411,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // view to that task on the Tasks tab (`nav.ts`), exactly like the chip on a worker row.
   // A click on a named image opens it in the editor area: it writes nothing to the tracker.
   'QuestionCard.vue': ['expanded = true', 'openOwnTask', 'openParent', 'openQuestion(other.id)', 'openInEditor({ name: path, path })'],
-  'RightNowPanel.vue': ['openTask(a.taskId)', 'openTask(t.id)', "$emit('openLaneSetting')"],
+  'RightNowPanel.vue': ['openTask(a.taskId)', 'openTask(t.id)'],
   // The window's editor-selection switch: a ref in `editor-selection.ts`, never persisted. It only
   // decides whether the NEXT send carries `withSelection`; that send is the write, and reports it.
   'SelectionToggle.vue': ['includeSelection = !includeSelection'],

@@ -275,7 +275,7 @@ export interface TaskSupervisorDeps {
 
 export interface TaskSupervisor {
   /** Task lanes running now and the weave lane's state; `lanes` = how many may run at once. */
-  parallelView(): { lanes: number; lanesWhy?: string } & Pick<ParallelView, 'taskLanes' | 'weave'>;
+  parallelView(): { lanes: number; wanted: number; lanesWhy?: string } & Pick<ParallelView, 'taskLanes' | 'weave'>;
   /** Attach the live subscription and serve whatever is already servable. Idempotent. */
   start: () => void;
   /**
@@ -444,6 +444,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let lanesWhy: string | undefined;
   /** Parallel state the last capacity read saw; a change re-reads capacity at the next drain. */
   let capKey = '';
+  /** Lane count the setting asked for at the last capacity read. */
+  let capWanted = 1;
   const wantedLanes = (): number => (typeof deps.lanes === 'function' ? deps.lanes() : (deps.lanes ?? 1));
   const parallelKey = (dir: string): string => {
     const p = parallelStatus(dir);
@@ -453,6 +455,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const readCapacity = (dir: string): string | undefined => {
     const wanted = wantedLanes();
     const cap = laneCapacity(dir, wanted);
+    capWanted = wanted;
     lanes = cap.lanes;
     if (cap.failure === undefined && cap.setupCostMs !== undefined) recordSetupCost(dir, cap.setupCostMs);
     capKey = parallelKey(dir);
@@ -905,7 +908,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       }
       // PARALLEL PROVEN MID-RUN: research or repair recorded a passing self-test — re-read capacity
       // so more lanes open now, without a reload.
-      if (lanes <= 1 && wantedLanes() > 1 && deps.projectDir && parallelKey(deps.projectDir) !== capKey) {
+      // LANE COUNT CHANGED on the board: lowered too, so fewer lanes open from the next spawn.
+      if (
+        deps.projectDir &&
+        ((lanes <= 1 && wantedLanes() > 1) || wantedLanes() !== capWanted) &&
+        parallelKey(deps.projectDir) !== capKey
+      ) {
         readCapacity(deps.projectDir);
         if (lanes > 1) deps.onState?.(state, `parallel lanes on: up to ${lanes} task workers at once`);
       }
@@ -1190,6 +1198,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     /** The board's view of parallel lanes: task lanes running now and the weave lane. */
     parallelView: () => ({
       lanes,
+      wanted: wantedLanes(),
       ...(lanesWhy !== undefined && { lanesWhy }),
       taskLanes: [...running.entries()].map(([taskId, t]) => ({
         taskId,

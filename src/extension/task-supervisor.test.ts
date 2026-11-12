@@ -2085,6 +2085,37 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     expect(after.lanesWhy).toBeUndefined();
   });
 
+  it('lane count changed mid-run: raise and lower take effect without restart', async () => {
+    const dir = project(PASSING);
+    let wanted = 1;
+    const rec = laneRecorder();
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      projectDir: dir,
+      lanes: () => wanted,
+    });
+    sup.start();
+    await until(() => sup.state() === TaskState.idle, 10_000);
+    expect(sup.parallelView().lanes).toBe(1);
+    wanted = 2;
+    await insertTask(db, { title: 'raise a', summary: 'ra', tags: ['area-a'] }, NO_EMBED);
+    await insertTask(db, { title: 'raise b', summary: 'rb', tags: ['area-b'] }, NO_EMBED);
+    await until(() => rec.log.cwds.size === 2 && sup.state() === TaskState.idle, 10_000);
+    expect(rec.log.maxLive).toBe(2);
+    wanted = 1;
+    rec.log.maxLive = 0;
+    await insertTask(db, { title: 'lower a', summary: 'la', tags: ['area-a'] }, NO_EMBED);
+    await insertTask(db, { title: 'lower b', summary: 'lb', tags: ['area-b'] }, NO_EMBED);
+    await until(() => rec.log.cwds.size === 4 && sup.state() === TaskState.idle, 10_000);
+    const after = sup.parallelView();
+    await sup.stop();
+    rmSync(dir, { recursive: true, force: true });
+    expect(rec.log.maxLive).toBe(1);
+    expect(after.lanes).toBe(1);
+    expect(after.lanesWhy).toMatch(/taskLanes is 1/);
+  });
+
   it('two same-tag tasks run one after the other', async () => {
     const dir = project(PASSING);
     const log = await run(dir, [['area-a'], ['area-a', 'x']]);

@@ -1647,8 +1647,10 @@ async function runIntent(
       return addGuidanceRuleUnder(msg.tag, msg.text, msg.rule).then(() => sendGuidance(sender));
     case 'lookAgain':
       return lookAgain(s, msg.role);
-    case 'openLaneSetting':
-      return vscode.commands.executeCommand('workbench.action.openSettings', 'progressHarness.taskLanes');
+    case 'setTaskLanes':
+      return vscode.workspace
+        .getConfiguration('progressHarness')
+        .update('taskLanes', msg.lanes, vscode.ConfigurationTarget.Global);
     case 'retryModel':
       return retryModel(msg.profile, msg.model);
     case 'moveTask':
@@ -6253,6 +6255,7 @@ function parallelView(s: FolderSession): ParallelView {
     on: (v?.lanes ?? 1) > 1,
     ...(impossible && { impossible }),
     ...(v?.lanesWhy !== undefined && { lanesWhy: v.lanesWhy }),
+    ...(v && { wanted: v.wanted }),
     taskLanes: v?.taskLanes ?? [],
     weave: v?.weave ?? { queue: [], held: [] },
   };

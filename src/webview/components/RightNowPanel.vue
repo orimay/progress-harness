@@ -57,7 +57,7 @@
     counts: BoardCounts;
   }>();
 
-  defineEmits<{
+  const emit = defineEmits<{
     setPaused: [boolean];
     stopWorkers: [];
     stopOtherSessions: [];
@@ -65,8 +65,8 @@
     openRoot: [string];
     /** One held lane is told to forget its attempt counts and re-select — see `LOOK_AGAIN_TITLE`. */
     lookAgain: [WorkerRole];
-    /** Open the setting that caps task lanes. */
-    openLaneSetting: [];
+    /** Set how many task lanes run at once (writes the taskLanes setting). */
+    setTaskLanes: [number];
     /** Drop the hold on one off model (`model` empty = the whole account) — see `RetryModelButton`. */
     retryModel: [{ profile: string; model: string }];
   }>();
@@ -138,6 +138,12 @@
   const pausedBusy = computed(() => isBusy(controlKey('setPaused')));
   const stopBusy = computed(() => isBusy(controlKey('stopWorkers')));
   const othersBusy = computed(() => isBusy(controlKey('stopOtherSessions')));
+  const lanesBusy = computed(() => isBusy(controlKey('setTaskLanes')));
+  /** A whole number of at least 1 from the lane-count input, or nothing when it reads otherwise. */
+  function onLaneCount(e: Event): void {
+    const n = Number((e.target as HTMLInputElement).value);
+    if (Number.isInteger(n) && n >= 1 && n !== props.lane.parallel?.wanted) emit('setTaskLanes', n);
+  }
   const switching = computed(() => isAnyBusy('setTrackerRoot'));
 
   /** Workers in other folders, one row per folder — offered as that folder, never as a stop. */
@@ -1082,15 +1088,21 @@
         <template v-else-if="parallel.impossible">Parallel off — it cannot work here: {{ parallel.impossible }}</template>
         <template v-else>
           <span data-lanes-why>One task lane — {{ parallel.lanesWhy }}.</span>
-          <button
-            type="button"
-            data-lane-setting
-            title="Open the setting that sets how many task lanes run at once"
-            @click="$emit('openLaneSetting')"
-          >
-            Change lane count
-          </button>
         </template>
+        <label v-if="parallel.wanted !== undefined">
+          Task lanes
+          <input
+            type="number"
+            min="1"
+            step="1"
+            data-lane-count
+            :value="parallel.wanted"
+            :disabled="!boardReady || lanesBusy"
+            :aria-busy="lanesBusy"
+            :title="!boardReady ? NOT_READ_TITLE : lanesBusy ? BUSY_TITLE : 'How many task workers may run at once'"
+            @change="onLaneCount"
+          />
+        </label>
       </div>
       <template v-if="parallel.on">
         <div
