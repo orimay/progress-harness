@@ -183,6 +183,7 @@
         @stop-other-sessions="send({ type: 'stopOtherSessions' })"
         @open-root="send({ type: 'setTrackerRoot', dir: $event, preview: true })"
         @look-again="send({ type: 'lookAgain', role: $event })"
+        @open-lane-setting="send({ type: 'openLaneSetting' })"
         @retry-model="send({ type: 'retryModel', profile: $event.profile, ...($event.model ? { model: $event.model } : {}) })"
       />
 

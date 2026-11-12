@@ -192,7 +192,7 @@ export interface TaskSupervisorDeps {
   /** The project the lanes run in. Set = up to `lanes` workers at once, each in a recipe space, when its isolation recipe passes (`laneCapacity`). Unset = one worker, in the real tree. */
   projectDir?: string;
   /** Workers wanted at once; `laneCapacity` may grant fewer. Default 1. */
-  lanes?: number;
+  lanes?: number | (() => number);
   /**
    * Validate lane for a change still in its recipe space: runs the validator there and resolves
    * `true` when it approved (task `done`). Asked only with more than one lane, and only when the
@@ -275,7 +275,7 @@ export interface TaskSupervisorDeps {
 
 export interface TaskSupervisor {
   /** Task lanes running now and the weave lane's state; `lanes` = how many may run at once. */
-  parallelView(): { lanes: number } & Pick<ParallelView, 'taskLanes' | 'weave'>;
+  parallelView(): { lanes: number; lanesWhy?: string } & Pick<ParallelView, 'taskLanes' | 'weave'>;
   /** Attach the live subscription and serve whatever is already servable. Idempotent. */
   start: () => void;
   /**
@@ -440,6 +440,30 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   /** How many workers may run at once: `laneCapacity` of the project, read at `start`. One without
    *  a `projectDir` or a passing isolation recipe. */
   let lanes = 1;
+  /** Why `lanes` is 1 although more could be wanted: the setting, or the capacity check's failure. */
+  let lanesWhy: string | undefined;
+  /** Parallel state the last capacity read saw; a change re-reads capacity at the next drain. */
+  let capKey = '';
+  const wantedLanes = (): number => (typeof deps.lanes === 'function' ? deps.lanes() : (deps.lanes ?? 1));
+  const parallelKey = (dir: string): string => {
+    const p = parallelStatus(dir);
+    return JSON.stringify([wantedLanes(), p.parallel, p.setupCostAt ?? null, p.impossible ?? null]);
+  };
+  /** Reads lane capacity (runs the self-test when parallel is on); returns the failure, if any. */
+  const readCapacity = (dir: string): string | undefined => {
+    const wanted = wantedLanes();
+    const cap = laneCapacity(dir, wanted);
+    lanes = cap.lanes;
+    if (cap.failure === undefined && cap.setupCostMs !== undefined) recordSetupCost(dir, cap.setupCostMs);
+    capKey = parallelKey(dir);
+    lanesWhy =
+      wanted <= 1
+        ? 'setting progressHarness.taskLanes is 1'
+        : lanes <= 1
+          ? `capacity: ${cap.failure ?? 'lane capacity is 1'}`
+          : undefined;
+    return wanted > 1 && lanes <= 1 ? (cap.failure ?? 'lane capacity is 1') : undefined;
+  };
   /** Workers taken over from a previous window that still hold a lane (only counted with lanes > 1). */
   let adoptedLive = 0;
   /** A worker that could not start holds the lane until then (or `retry`), so its unclaim write does not spin it. */
@@ -878,6 +902,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         const why = parallelStatus(deps.projectDir).evidence;
         deps.onState?.(state, `parallel lanes off, one lane in the real tree from now: ${why ?? 'hand-back failed'}`);
       }
+      // PARALLEL PROVEN MID-RUN: research or repair recorded a passing self-test — re-read capacity
+      // so more lanes open now, without a reload.
+      if (lanes <= 1 && wantedLanes() > 1 && deps.projectDir && parallelKey(deps.projectDir) !== capKey) {
+        readCapacity(deps.projectDir);
+        if (lanes > 1) deps.onState?.(state, `parallel lanes on: up to ${lanes} task workers at once`);
+      }
       // Every lane taken: a worker ending calls `drain` again.
       if (running.size + adoptedLive >= lanes) return;
       if (Date.now() < heldUntil) return;
@@ -1158,6 +1188,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     /** The board's view of parallel lanes: task lanes running now and the weave lane. */
     parallelView: () => ({
       lanes,
+      ...(lanesWhy !== undefined && { lanesWhy }),
       taskLanes: [...running.entries()].map(([taskId, t]) => ({
         taskId,
         ...(t.summary && { summary: t.summary }),
@@ -1177,12 +1208,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       let fallback = '';
       if (deps.projectDir) {
         checkDeadWeave(deps.projectDir, fileRepairTask);
-        const cap = laneCapacity(deps.projectDir, deps.lanes ?? 1);
-        lanes = cap.lanes;
-        if ((deps.lanes ?? 1) > 1 && lanes <= 1)
-          fallback = ` — parallel lanes unavailable, tasks run in the real tree: ${cap.failure ?? 'lane capacity is 1'}`;
-        if (cap.failure === undefined && cap.setupCostMs !== undefined)
-          recordSetupCost(deps.projectDir, cap.setupCostMs);
+        const failure = readCapacity(deps.projectDir);
+        if (failure !== undefined) fallback = ` — parallel lanes unavailable, tasks run in the real tree: ${failure}`;
         // A killed lane's space is kept for its task while that task is still live (recipe `reuse`).
         const dir = deps.projectDir;
         void deps

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render } from '@testing-library/vue';
+import { cleanup, fireEvent, render } from '@testing-library/vue';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { LaneState } from '../shared/protocol.ts';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
@@ -66,5 +66,27 @@ describe('parallel lanes on the board', () => {
     const mode = c.querySelector('[data-parallel-mode]')!;
     expect(mode.textContent).toMatch(/parallel off/i);
     expect(mode.textContent).toContain('build writes to a shared global cache');
+  });
+
+  it('one lane: the reason (setting vs capacity) shows, and its button asks to change the setting', async () => {
+    const r = render(RightNowPanel, {
+      props: {
+        lane: {
+          ...EMPTY_BOARD.lane,
+          parallel: { on: false, lanesWhy: 'capacity: no passing self-test recorded', taskLanes: [], weave: { queue: [], held: [] } },
+        },
+        agents: [],
+        tasks: [],
+        counts: EMPTY_BOARD.counts,
+      },
+    });
+    expect(r.container.querySelector('[data-lanes-why]')!.textContent).toContain('no passing self-test recorded');
+    await fireEvent.click(r.container.querySelector('[data-lane-setting]')!);
+    expect(r.emitted().openLaneSetting).toHaveLength(1);
+  });
+
+  it('one lane with no reason given: no reason line', () => {
+    const c = panel({ on: false, taskLanes: [], weave: { queue: [], held: [] } });
+    expect(c.querySelector('[data-lanes-why]')).toBeNull();
   });
 });

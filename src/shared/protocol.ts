@@ -676,6 +676,8 @@ export type WebviewIntentBody =
    *  frame. */
   | { type: 'addGuidanceRule'; tag: string; text: string; rule: string }
   | { type: 'lookAgain'; role: WorkerRole }
+  /** Open the editor settings at the task-lane count. */
+  | { type: 'openLaneSetting' }
   /** Retry a model that is off for lack of tokens: drop its hold and let the lanes look again. No
    *  `model` = every model on the account. Still out of tokens? The next run holds it again. */
   | { type: 'retryModel'; profile: string; model?: string }
@@ -2035,6 +2037,8 @@ export interface ParallelView {
   on: boolean;
   /** Reason recorded that parallel cannot work in this project. */
   impossible?: string;
+  /** Why only one task lane runs: the setting, or the capacity check's failure. */
+  lanesWhy?: string;
   /** One entry per task lane running now. */
   taskLanes: { taskId: string; summary?: string }[];
   weave: {

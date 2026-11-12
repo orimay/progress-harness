@@ -1647,6 +1647,8 @@ async function runIntent(
       return addGuidanceRuleUnder(msg.tag, msg.text, msg.rule).then(() => sendGuidance(sender));
     case 'lookAgain':
       return lookAgain(s, msg.role);
+    case 'openLaneSetting':
+      return vscode.commands.executeCommand('workbench.action.openSettings', 'progressHarness.taskLanes');
     case 'retryModel':
       return retryModel(msg.profile, msg.model);
     case 'moveTask':
@@ -4297,7 +4299,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     // that knows a process is on it, so the dispatch path is given it.
     liveWorkers: () => aliveClaims(),
     projectDir: s.root,
-    lanes: vscode.workspace.getConfiguration('progressHarness').get<number>('taskLanes', 1),
+    lanes: () => vscode.workspace.getConfiguration('progressHarness').get<number>('taskLanes', 4),
     loadHold: () => loadHold(readLoad(), aliveClaims(), s.root),
     // task -> validate -> weave: the validate lane picks the `validating` row up as usual, but runs
     // its validator in the lane's space; the verdict is the row leaving `validating`.
@@ -6250,6 +6252,7 @@ function parallelView(s: FolderSession): ParallelView {
   return {
     on: (v?.lanes ?? 1) > 1,
     ...(impossible && { impossible }),
+    ...(v?.lanesWhy !== undefined && { lanesWhy: v.lanesWhy }),
     taskLanes: v?.taskLanes ?? [],
     weave: v?.weave ?? { queue: [], held: [] },
   };

@@ -2040,6 +2040,33 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('parallel proven after start: lanes re-read without restart, board names why it was 1', async () => {
+    const dir = project(PASSING);
+    writeFileSync(join(dir, '.guide', 'parallel-state.json'), JSON.stringify({ parallel: true, history: [] }));
+    const rec = laneRecorder();
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      projectDir: dir,
+      lanes: 2,
+    });
+    sup.start();
+    await until(() => sup.state() === TaskState.idle, 10_000);
+    const before = sup.parallelView();
+    expect(before.lanes).toBe(1);
+    expect(before.lanesWhy).toMatch(/self-test/);
+    recordSetupCost(dir, 1);
+    await insertTask(db, { title: 'late lane a', summary: 'za', tags: ['area-a'] }, NO_EMBED);
+    await insertTask(db, { title: 'late lane b', summary: 'zb', tags: ['area-b'] }, NO_EMBED);
+    await until(() => rec.log.cwds.size === 2 && sup.state() === TaskState.idle, 10_000);
+    const after = sup.parallelView();
+    await sup.stop();
+    rmSync(dir, { recursive: true, force: true });
+    expect(rec.log.maxLive).toBe(2);
+    expect(after.lanes).toBe(2);
+    expect(after.lanesWhy).toBeUndefined();
+  });
+
   it('two same-tag tasks run one after the other', async () => {
     const dir = project(PASSING);
     const log = await run(dir, [['area-a'], ['area-a', 'x']]);

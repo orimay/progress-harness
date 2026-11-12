@@ -184,8 +184,8 @@
         "progressHarness.taskLanes": {
           "type": "number",
           "minimum": 1,
-          "markdownDescription": "Task workers to run at once. More than one only when the project's isolation recipe passes its self-test; each worker then runs in its own recipe space.",
-          "default": 1
+          "markdownDescription": "Task workers to run at once. More than one only when the project's isolation recipe passes its self-test; each worker then runs in its own recipe space. Until it passes, one worker runs, and more open as soon as it does.",
+          "default": 4
         },
         "progressHarness.watchEnabled": {
           "type": "boolean",

@@ -65,6 +65,8 @@
     openRoot: [string];
     /** One held lane is told to forget its attempt counts and re-select — see `LOOK_AGAIN_TITLE`. */
     lookAgain: [WorkerRole];
+    /** Open the setting that caps task lanes. */
+    openLaneSetting: [];
     /** Drop the hold on one off model (`model` empty = the whole account) — see `RetryModelButton`. */
     retryModel: [{ profile: string; model: string }];
   }>();
@@ -1069,7 +1071,7 @@
          their changes one at a time. OFF: the single lane above stands, plus why parallel is off
          when an impossible-verdict holds. -->
     <div
-      v-if="parallel?.on || parallel?.impossible"
+      v-if="parallel?.on || parallel?.impossible || parallel?.lanesWhy"
       :class="ui.lanes()"
     >
       <div
@@ -1077,7 +1079,17 @@
         :class="ui.does()"
       >
         <template v-if="parallel.on">Parallel on: {{ parallel.taskLanes.length }} task lane(s) at once.</template>
-        <template v-else>Parallel off — it cannot work here: {{ parallel.impossible }}</template>
+        <template v-else-if="parallel.impossible">Parallel off — it cannot work here: {{ parallel.impossible }}</template>
+        <template v-else>
+          <span data-lanes-why>One task lane — {{ parallel.lanesWhy }}.</span>
+          <button
+            type="button"
+            data-lane-setting
+            @click="$emit('openLaneSetting')"
+          >
+            Change lane count
+          </button>
+        </template>
       </div>
       <template v-if="parallel.on">
         <div
