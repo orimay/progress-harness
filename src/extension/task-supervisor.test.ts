@@ -2015,6 +2015,31 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     expect(new Set(cwds).size).toBe(2);
   });
 
+  it('a worker taken over from a previous window fills one lane, not all of them', async () => {
+    const dir = project(PASSING);
+    await insertTask(db, { title: 'lane task beside adopted', summary: 'la', tags: ['area-a'] }, NO_EMBED);
+    let endAdopted: () => void = () => undefined;
+    let pending = true;
+    const rec = laneRecorder();
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      adopted: () => {
+        if (!pending) return undefined;
+        pending = false;
+        return { subject: 'task:adoptedelsewhere0001', done: new Promise<void>(r => (endAdopted = r)) };
+      },
+      spawn: rec.spawn,
+      projectDir: dir,
+      lanes: 2,
+    });
+    sup.start();
+    await until(() => rec.log.cwds.size === 1, 10_000);
+    expect(rec.log.cwds.size).toBe(1);
+    endAdopted();
+    await sup.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('two same-tag tasks run one after the other', async () => {
     const dir = project(PASSING);
     const log = await run(dir, [['area-a'], ['area-a', 'x']]);

@@ -440,6 +440,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   /** How many workers may run at once: `laneCapacity` of the project, read at `start`. One without
    *  a `projectDir` or a passing isolation recipe. */
   let lanes = 1;
+  /** Workers taken over from a previous window that still hold a lane (only counted with lanes > 1). */
+  let adoptedLive = 0;
   /** A worker that could not start holds the lane until then (or `retry`), so its unclaim write does not spin it. */
   let heldUntil = 0;
   const areaOf = (t: TaskRecord): LaneTask => laneTaskOf(t);
@@ -849,15 +851,25 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
 
   const drainOnce = async (): Promise<void> => {
     while (!stopped) {
-      // A WORKER A PREVIOUS WINDOW LEFT RUNNING IS THIS LANE'S ONE WORKER until it ends: starting
-      // another beside it is two workers in a lane that runs one.
+      // A WORKER A PREVIOUS WINDOW LEFT RUNNING HOLDS ONE LANE until it ends: with one lane that is
+      // the whole supervisor; with more, the other lanes fill beside it.
       const adopted = deps.adopted?.();
       if (adopted) {
         setState(
           TaskState.working,
           `task worker on ${adopted.subject ?? 'its last subject'} — taken over from a previous window`,
         );
-        await adopted.done.catch(() => undefined);
+        if (lanes <= 1) {
+          await adopted.done.catch(() => undefined);
+          continue;
+        }
+        adoptedLive++;
+        void adopted.done
+          .catch(() => undefined)
+          .finally(() => {
+            adoptedLive--;
+            if (!stopped) void drain();
+          });
         continue;
       }
       // Parallel switched off mid-run: drain — no new spawn until lanes in flight have landed, then one lane.
@@ -867,7 +879,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         deps.onState?.(state, `parallel lanes off, one lane in the real tree from now: ${why ?? 'hand-back failed'}`);
       }
       // Every lane taken: a worker ending calls `drain` again.
-      if (running.size >= lanes) return;
+      if (running.size + adoptedLive >= lanes) return;
       if (Date.now() < heldUntil) return;
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;
@@ -898,7 +910,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       const next = servable;
       if (!next) {
         // Other lanes still running: their end calls `drain` again, and the board keeps naming them.
-        if (running.size) return;
+        if (running.size || adoptedLive) return;
         // Nothing left to serve BECAUSE of a live worker, not because the pool is empty — `held`,
         // and named, so the board says which process and which task rather than "watching for work"
         // beside a task the Tasks tab shows in progress.
