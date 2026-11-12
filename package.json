@@ -17,7 +17,8 @@
     "test": "node scripts/run-tests.mjs",
     "postinstall": "node scripts/link-node.mjs",
     "smoke": "node scripts/activation-smoke.mjs",
-    "package": "npm run build && vsce package"
+    "package": "npm run build && vsce package",
+    "e2e": "env -u ELECTRON_RUN_AS_NODE playwright test -c e2e/playwright.config.ts"
   },
   "dependencies": {
     "@huggingface/transformers": "3.8.1",
@@ -35,6 +36,8 @@
     "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@mshanemc/vscode-test-playwright": "0.0.1-beta13",
+    "@playwright/test": "1.52.0",
     "@testing-library/vue": "^8.1.0",
     "@types/node": "^24.10.1",
     "@types/vscode": "^1.90.0",
@@ -358,5 +361,8 @@
     "node": ">=20",
     "vscode": "^1.90.0"
   },
-  "packageManager": "pnpm@10.33.0"
+  "packageManager": "pnpm@10.33.0",
+  "overrides": {
+    "@vscode/test-electron": "3.1.0"
+  }
 }
