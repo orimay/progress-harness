@@ -66,7 +66,18 @@ export function runStep(cmd: string, space: string, source: string): { ok: boole
     encoding: 'utf8',
     timeout: 120_000,
   });
-  return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  if (r.status === 0 || out.trim()) return { ok: r.status === 0, out };
+  // Silent failure: say how it ended, or the evidence reads "step failed." and nothing else.
+  const how =
+    (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
+      ? 'timed out after 120s'
+      : r.error
+        ? `could not run: ${r.error.message}`
+        : r.signal
+          ? `killed by ${r.signal}`
+          : `exited with code ${r.status}`;
+  return { ok: false, out: `${how}, printed nothing` };
 }
 
 const read = (f: string): string | undefined =>

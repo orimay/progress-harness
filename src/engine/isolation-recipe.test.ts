@@ -101,3 +101,11 @@ describe('laneCapacity', () => {
     expect(r.failure).toMatch(/conflict/);
   });
 });
+
+describe('a recipe step that fails silently', () => {
+  it('says why it failed when it printed nothing', async () => {
+    const { runStep } = await import('./isolation-recipe.ts');
+    expect(runStep('exit 3', '/tmp/s', '/tmp/src')).toEqual({ ok: false, out: 'exited with code 3, printed nothing' });
+    expect(runStep('kill -TERM $$', '/tmp/s', '/tmp/src').out).toBe('killed by SIGTERM, printed nothing');
+  });
+});
