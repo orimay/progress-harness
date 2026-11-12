@@ -1,4 +1,4 @@
-import type { BoardAgent, BoardCounts, BoardSnapshot, BoardTask } from '../shared/protocol.ts';
+import type { BoardAgent, BoardCounts, BoardSnapshot, BoardTask, ParallelView } from '../shared/protocol.ts';
 
 /**
  * THE BOARD AS THE PATH WORK TAKES — the numbers the old counts grid showed, laid out as the
@@ -756,4 +756,37 @@ export function taskFacts(task: BoardTask, agents: readonly BoardAgent[]): strin
   if (subtasks > 0)
     facts.push(`${subtasks - (task.children ?? 0)} of ${subtasks} subtask${subtasks === 1 ? '' : 's'} done`);
   return facts;
+}
+
+/** Vertical room one lane card takes in the lane column. */
+export const LANE_CARD_H = 44;
+
+export type FlowLaneNode = {
+  id: string;
+  position: { x: number; y: number };
+  draggable: false;
+  selectable: false;
+} & ({ type: 'lane'; data: { taskId: string; summary?: string } } | { type: 'weave'; data: ParallelView['weave'] });
+
+/**
+ * PARALLEL LANES ON THE FLOW: one card per task lane running now, stacked beside "being worked on",
+ * and one weave card beside "checking". They sit in a column right of every stop, so they overlap
+ * neither a stop nor the way back. Nothing when parallel is off.
+ */
+export function flowLaneNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowLaneNode[] {
+  const parallel = snapshot.lane?.parallel;
+  if (!parallel?.on) return [];
+  const stepOf = (key: keyof BoardCounts) => FLOW_STOPS.find(s => s.key === key)!.step;
+  const x = layout.columns * layout.x;
+  const top = stepOf('active') * layout.y;
+  const fixed = { draggable: false, selectable: false } as const;
+  const lanes: FlowLaneNode[] = parallel.taskLanes.map((l, i) => ({
+    id: `lane:${l.taskId}`,
+    type: 'lane',
+    position: { x, y: top + i * LANE_CARD_H },
+    data: l,
+    ...fixed,
+  }));
+  const weaveY = Math.max(stepOf('validating') * layout.y, top + lanes.length * LANE_CARD_H);
+  return [...lanes, { id: 'weave', type: 'weave', position: { x, y: weaveY }, data: parallel.weave, ...fixed }];
 }

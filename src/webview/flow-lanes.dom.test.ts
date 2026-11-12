@@ -1,0 +1,62 @@
+// @vitest-environment happy-dom
+import { cleanup, render, screen } from '@testing-library/vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
+import type { BoardSnapshot, BoardTask } from '../shared/protocol.ts';
+import { EMPTY_BOARD } from '../shared/empty-board.ts';
+
+vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => {} }));
+vi.stubGlobal(
+  'ResizeObserver',
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
+
+const { boardReady } = await import('./boot');
+const { default: FlowTab } = await import('./components/FlowTab.vue');
+
+/**
+ * USER REPORT, 2026-11-03: flow showed two tasks done; a window reload showed two waiting and one
+ * being worked on. The flow must follow every new snapshot, not only the first one it mounted with.
+ */
+const task = (id: string, state: string): BoardTask => ({ id, state, stateRaw: state, summary: id }) as unknown as BoardTask;
+
+const board = (tasks: BoardTask[], counts: Partial<BoardSnapshot['counts']>): BoardSnapshot => ({
+  ...EMPTY_BOARD,
+  connected: true,
+  counts: { ...EMPTY_BOARD.counts, open: 0, active: 0, validating: 0, blocked: 0, parked: 0, questions: 0, ...counts },
+  tasks,
+});
+
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await nextTick();
+};
+const parallelBoard = (): BoardSnapshot => ({
+  ...board([task('a', 'in_progress'), task('b', 'in_progress'), task('c', 'in_progress')], { active: 3 }),
+  lane: {
+    ...EMPTY_BOARD.lane,
+    parallel: {
+      on: true,
+      taskLanes: [{ taskId: 'a' }, { taskId: 'b' }, { taskId: 'c' }],
+      weave: { queue: ['q1', 'q2'], current: { taskId: 'w1', kind: 'landing' }, held: [] },
+    },
+  },
+});
+
+describe('flow shows parallel lanes', () => {
+  it('draws a card per running task lane and the weave lane', async () => {
+    boardReady.value = true;
+    render(FlowTab, { props: { snapshot: parallelBoard() } });
+    await settle();
+    expect(screen.getAllByLabelText(/^Task lane: /).map(e => e.getAttribute('aria-label'))).toEqual([
+      'Task lane: a',
+      'Task lane: b',
+      'Task lane: c',
+    ]);
+    expect(screen.getByLabelText(/^Weave lane: /).getAttribute('aria-label')).toBe('Weave lane: w1; queue q1, q2');
+  });
+});

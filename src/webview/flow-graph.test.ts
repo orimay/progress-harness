@@ -7,6 +7,7 @@ import {
   FLOW_STOPS,
   type FlowLayout,
   flowEdges,
+  flowLaneNodes,
   flowNodes,
   flowRemaining,
   flowSummary,
@@ -557,5 +558,42 @@ describe('stop counts match the tasks listed', () => {
     const nodes = flowNodes(boardWith({ tasks: [] }), WIDE);
     expect(nodes.find(n => n.id === 'validating')?.data.count).toBeNull();
     expect(flowRemaining(EMPTY_BOARD.counts, [])).toBeNull();
+  });
+});
+
+describe('the parallel lanes', () => {
+  const parallel = (taskLanes: { taskId: string; summary?: string }[], on = true): BoardSnapshot =>
+    boardWith({
+      lane: {
+        ...EMPTY_BOARD.lane,
+        parallel: { on, taskLanes, weave: { queue: ['q1', 'q2'], current: { taskId: 'w1', kind: 'landing' }, held: [] } },
+      },
+    });
+  const three = parallel([{ taskId: 'a', summary: 'A' }, { taskId: 'b' }, { taskId: 'c', summary: 'C' }]);
+
+  for (const [name, layout] of [['WIDE', WIDE], ['COLUMN', COLUMN]] as const) {
+    it(`draws one card per running lane and a weave card (${name})`, () => {
+      const nodes = flowLaneNodes(three, layout);
+      expect(nodes.map(n => n.id)).toEqual(['lane:a', 'lane:b', 'lane:c', 'weave']);
+      expect(nodes.slice(0, 3).map(n => n.data)).toEqual([
+        { taskId: 'a', summary: 'A' },
+        { taskId: 'b' },
+        { taskId: 'c', summary: 'C' },
+      ]);
+      expect(nodes[3]!.data).toEqual({ queue: ['q1', 'q2'], current: { taskId: 'w1', kind: 'landing' }, held: [] });
+      const stopXs = new Set(flowNodes(three, layout).map(n => n.position.x));
+      for (const n of nodes) expect(stopXs.has(n.position.x)).toBe(false);
+      const ys = nodes.map(n => n.position.y);
+      expect(new Set(ys).size).toBe(ys.length);
+    });
+  }
+
+  it('draws nothing when parallel is off or absent', () => {
+    expect(flowLaneNodes(parallel([{ taskId: 'a' }], false), WIDE)).toEqual([]);
+    expect(flowLaneNodes(boardWith({}), WIDE)).toEqual([]);
+  });
+
+  it('draws the weave card alone when no lane runs', () => {
+    expect(flowLaneNodes(parallel([]), WIDE).map(n => n.id)).toEqual(['weave']);
   });
 });

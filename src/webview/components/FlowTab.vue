@@ -12,6 +12,7 @@
     flowEdges,
     type FlowLayout,
     type FlowNodeData,
+    flowLaneNodes,
     flowNodes,
     flowRemaining,
     flowMessages,
@@ -59,6 +60,7 @@
   const layout = ref<FlowLayout>(layoutFor({ height: 700, width: 900 }));
 
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
+  const laneNodes = computed(() => flowLaneNodes(props.snapshot, layout.value));
   const edges = computed(() => flowEdges(props.snapshot, layout.value));
   const summary = computed(() => flowSummary({ ...props.snapshot.counts, remaining: remaining.value }));
   const messages = computed(() => flowMessages(props.snapshot.counts));
@@ -316,7 +318,7 @@
           :style="{ minWidth: `${layout.minCanvasWidth}px` }"
         >
           <VueFlow
-            :nodes="nodes"
+            :nodes="[...nodes, ...laneNodes]"
             :edges="edges"
             :nodes-draggable="false"
             :nodes-connectable="false"
@@ -407,6 +409,26 @@
                 </div>
               </div>
               </template>
+            </template>
+            <template #node-lane="{ data }">
+              <div
+                class="rounded border border-sky-600 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
+                :style="{ width: `${layout.width}px` }"
+                :aria-label="`Task lane: ${data.taskId}`"
+                :title="data.summary ?? data.taskId"
+              >
+                ⇉ {{ data.taskId }}<span v-if="data.summary" class="text-zinc-400"> · {{ data.summary }}</span>
+              </div>
+            </template>
+            <template #node-weave="{ data }">
+              <div
+                class="rounded border border-violet-600 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
+                :style="{ width: `${layout.width}px` }"
+                :aria-label="`Weave lane: ${data.current?.taskId ?? 'idle'}; queue ${data.queue.length ? data.queue.join(', ') : 'empty'}`"
+              >
+                <div>Weave: {{ data.current ? `${data.current.taskId} (${data.current.kind})` : 'idle' }}</div>
+                <div class="text-zinc-400">Queue: {{ data.queue.length ? data.queue.join(', ') : 'empty' }}</div>
+              </div>
             </template>
 
             <Background
