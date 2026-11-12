@@ -1,23 +1,36 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Surreal } from 'surrealdb';
 import { applySchema } from './schema.ts';
 import { readTagNames } from './tag-names.ts';
 
 let dbCounter = 0;
 
-// Pre-load the WASM binary so `connect('mem://')` does not hang on a `fetch()` Node cannot
-// answer. Upstream resolved the package via bun's `import.meta.resolve`; under Node neithere
-// `import.meta.resolve` (not supported by the test runner's module runner) nor `require.resolve` (the
-// package ships an ESM-only exports map) are reliable, so the installed file is located by
-// walking `node_modules` upward from the cwd. Best effort: could not find it → `fetch` is left
-// untouched and the mem engine (test-only here) simply fails at connect.
+// Initialise `@surrealdb/wasm-native` from the bytes on disk before the first `connect('mem://')`.
+// Left to itself it `fetch`es `index_bg.wasm` and streams it; Node cannot fetch a file URL, and
+// under bun that path sometimes leaves nothing on the event loop, so the CLI exits 0 mid-connect
+// with no output. Its `init` memoises, so the engine's own call later reuses this module. The file
+// is found by walking `node_modules` up from the cwd and from this module (spawned CLIs run in a
+// temp cwd). Not found → the engine's own loader is left to try.
 function surrealdbWasmPath(): null | string {
-  let dir = process.cwd();
+  for (const start of [process.cwd(), dirname(fileURLToPath(import.meta.url))]) {
+    const found = wasmPathFrom(start);
+    if (found) return found;
+  }
+  return null;
+}
+
+function wasmPathFrom(start: string): null | string {
+  let dir = start;
   for (let i = 0; i < 10; i++) {
-    const candidate = join(dir, 'node_modules', '@surrealdb', 'wasm', 'wasm', 'surrealdb_bg.wasm');
+    const pkg = join(dir, 'node_modules', '@surrealdb', 'wasm');
     try {
-      if (existsSync(candidate)) return realpathSync(candidate);
+      // The binary ships in the sibling `@surrealdb/wasm-native` package (pnpm links it next door).
+      if (existsSync(pkg)) {
+        const candidate = join(realpathSync(pkg), '..', 'wasm-native', 'dist', 'index_bg.wasm');
+        if (existsSync(candidate)) return realpathSync(candidate);
+      }
     } catch {
       // keep walking
     }
@@ -28,28 +41,18 @@ function surrealdbWasmPath(): null | string {
   return null;
 }
 
-let wasmInitialized = false;
-function ensureWasmInit(): void {
-  if (wasmInitialized) return;
-  wasmInitialized = true;
-  const wasmPath = surrealdbWasmPath();
-  if (!wasmPath) return;
-  try {
-    const wasmBytes = readFileSync(wasmPath);
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (input: Request | string | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith('surrealdb_bg.wasm')) {
-        return new Response(wasmBytes, {
-          status: 200,
-          headers: { 'Content-Type': 'application/wasm' },
-        });
-      }
-      return originalFetch(input, init);
+let wasmReady: Promise<void> | undefined;
+function ensureWasmInit(): Promise<void> {
+  wasmReady ??= (async () => {
+    const wasmPath = surrealdbWasmPath();
+    if (!wasmPath) return;
+    const native = join(dirname(wasmPath), 'index.js');
+    const { default: init } = (await import(/* @vite-ignore */ pathToFileURL(native).href)) as {
+      default: (opts: { module_or_path: Uint8Array }) => Promise<unknown>;
     };
-  } catch {
-    // Fall through with the stock fetch — the mem engine is only reached by test code.
-  }
+    await init({ module_or_path: readFileSync(wasmPath) });
+  })();
+  return wasmReady;
 }
 
 /**
@@ -58,7 +61,19 @@ function ensureWasmInit(): void {
  * this function, and the extension host should never pay for the wasm engine in its bundle.
  */
 export async function createMemDb(dbName?: string): Promise<{ db: Surreal; dbName: string }> {
-  ensureWasmInit();
+  // `GUIDE_TEST_SURREAL_URL=ws://…` runs the same tests against a real server, one fresh database
+  // per call, so queries are checked on the engine the daemon ships, not only on the wasm build.
+  const url = process.env.GUIDE_TEST_SURREAL_URL;
+  if (url) {
+    const name = dbName ?? `guide-mem_${Date.now()}_${process.pid}_${dbCounter++}`;
+    const db = new Surreal();
+    await db.connect(url, { authentication: { username: 'root', password: 'root' } });
+    await db.use({ namespace: 'agent', database: name });
+    readTagNames(db);
+    await applySchema(db);
+    return { db, dbName: name };
+  }
+  await ensureWasmInit();
   const { createWasmEngines } = await import(/* @vite-ignore */ '@surrealdb/wasm');
 
   const name = dbName ?? `guide-mem_${Date.now()}_${dbCounter++}`;
@@ -68,6 +83,10 @@ export async function createMemDb(dbName?: string): Promise<{ db: Surreal; dbNam
     }),
   });
   await db.connect('mem://');
+  // 4.0 cannot run a closure inside an event or field VALUE for an unauthenticated session
+  // ("IR entry point not implemented: … AUTH LIMIT"); sign in as root, as the daemon's clients do.
+  await db.query("DEFINE USER root ON ROOT PASSWORD 'root' ROLES OWNER;");
+  await db.signin({ username: 'root', password: 'root' });
   await db.use({ namespace: 'agent', database: name });
   readTagNames(db);
   await applySchema(db);

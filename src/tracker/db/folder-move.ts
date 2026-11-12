@@ -419,7 +419,7 @@ export async function transferCriterion(
   const [kept] = earlier
     ? await target.query<[MessageRecord[]]>(
         'UPDATE $id SET acs = array::append(acs ?? [], $ac) RETURN AFTER',
-        { id: new RecordId('message', earlier.copy.replace(/^message:/, '')), ac: text },
+        { id: new RecordId('message', earlier.copy.replace(/^message:⟨?|⟩$/g, '')), ac: text },
       )
     : [[] as MessageRecord[]];
   const copy: MessageRecord = kept?.[0] ?? {
@@ -445,7 +445,7 @@ export async function transferCriterion(
 
 /** Parse a `task:x` / `message:x` / bare id into a seed. */
 export function seedFrom(ref: { task?: string; message?: string }): MoveSeed | undefined {
-  if (ref.task) return { task: new RecordId('task', ref.task.replace(/^task:/, '')) };
-  if (ref.message) return { message: new RecordId('message', ref.message.replace(/^msg:|^message:/, '')) };
+  if (ref.task) return { task: new RecordId('task', ref.task.replace(/^task:⟨?|⟩$/g, '')) };
+  if (ref.message) return { message: new RecordId('message', ref.message.replace(/^(?:msg|message):⟨?|⟩$/g, '')) };
   return undefined;
 }

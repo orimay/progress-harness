@@ -411,7 +411,7 @@ export async function findTopicEntryById(
   db: Surreal,
   id: string,
 ): Promise<TopicRecord | undefined> {
-  const bare = id.replace(/^topic:/, '');
+  const bare = id.replace(/^topic:⟨?|⟩$/g, '');
   const [rows] = await db.query<[TopicRecord[]]>('SELECT * FROM $id', {
     id: new RecordId('topic', bare),
   });

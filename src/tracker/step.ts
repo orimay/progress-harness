@@ -2233,7 +2233,7 @@ async function resolveTask(
   ref: string | undefined,
 ): Promise<{ error?: string; task?: TaskRecord }> {
   if (ref !== undefined) {
-    const task = await findTaskByShortId(db, ref.replace(/^task:/, ''));
+    const task = await findTaskByShortId(db, ref.replace(/^task:⟨?|⟩$/g, ''));
     return task
       ? { task }
       : {
@@ -3923,7 +3923,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     }
     const targets: TaskRecord[] = [];
     for (const id of ids) {
-      const task = await findTaskByShortId(db, id.replace(/^task:/, ''));
+      const task = await findTaskByShortId(db, id.replace(/^task:⟨?|⟩$/g, ''));
       if (!task) {
         return promptError(
           { ...triageEcho(msgSid, state), ac: state.ac, triage: 'link' },
@@ -4141,7 +4141,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         '{"help":"extract"} = per-AC fields.',
       );
     }
-    const wanted = String(state.duplicateTarget).replace(/^task:/, '');
+    const wanted = String(state.duplicateTarget).replace(/^task:⟨?|⟩$/g, '');
     const target = existing.find(t => shortId(t.id) === wanted);
     if (!target) {
       return promptError(
@@ -4460,7 +4460,7 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
   }
   const targets: MessageRecord[] = [];
   for (const id of ids) {
-    const m = await findMessageByShortId(db, id.replace(/^msg:/, '').replace(/^message:/, ''));
+    const m = await findMessageByShortId(db, id.replace(/^(?:msg|message):⟨?|⟩$/g, ''));
     if (!m) {
       return promptError(
         { page: 'retriage', messages: ids },
@@ -5585,7 +5585,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     const linkedStates = await effectiveStatesFor(db, linked);
     const criteria = messageCriteria(message);
     const claimed = new Map<number, string>(
-      (state.acVerdicts ?? []).map(v => [v.ac, (v.task ?? '').trim().replace(/^task:/, '')]),
+      (state.acVerdicts ?? []).map(v => [v.ac, (v.task ?? '').trim().replace(/^task:⟨?|⟩$/g, '')]),
     );
     const echo = {
       page: 'fulfillment',
@@ -5673,7 +5673,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       ...(state.gaps ?? []),
       ...state.acVerdicts.map(v => ({
         ac: v.ac,
-        task: (v.task ?? '').trim().replace(/^task:/, ''),
+        task: (v.task ?? '').trim().replace(/^task:⟨?|⟩$/g, ''),
       })),
     ];
     return promptError(
@@ -5729,7 +5729,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
           '{"help":"fulfillment"} = contract. {"help":"acs"} = indexing.',
         );
       }
-      const target = await findTaskByShortId(db, gap.task.trim().replace(/^task:/, ''));
+      const target = await findTaskByShortId(db, gap.task.trim().replace(/^task:⟨?|⟩$/g, ''));
       if (!target) {
         return promptError(
           { page: 'fulfillment', message: msgSid, fulfilled: false },
@@ -6069,7 +6069,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   }
   let origin: TaskRecord | undefined;
   if (state.followUpOf !== undefined) {
-    origin = (await findTaskByShortId(db, state.followUpOf.replace(/^task:/, ''))) ?? undefined;
+    origin = (await findTaskByShortId(db, state.followUpOf.replace(/^task:⟨?|⟩$/g, ''))) ?? undefined;
     if (!origin) {
       return promptError(
         carried,
@@ -6083,7 +6083,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   // harness worker's capture without "followUpOf" files as a finding of the task it runs on.
   const runTask = origin
     ? undefined
-    : (process.env.GUIDE_TASK_ID ?? '').trim().replace(/^task:/, '');
+    : (process.env.GUIDE_TASK_ID ?? '').trim().replace(/^task:⟨?|⟩$/g, '');
   const runTaskRecord = runTask ? await findTaskByShortId(db, runTask) : undefined;
   const findingOf = runTaskRecord ? await findingHome(db, runTaskRecord.id) : undefined;
   // Unreachable through the CLI: `type` is a Type.Enum(feedback|task) in StepSchema, so
@@ -6246,7 +6246,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       }
       const target = await findTaskByShortId(
         db,
-        String(state.duplicateTarget).replace(/^task:/, ''),
+        String(state.duplicateTarget).replace(/^task:⟨?|⟩$/g, ''),
       );
       if (!target) {
         return promptError(
@@ -6287,7 +6287,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       }
       const target = await findTaskByShortId(
         db,
-        String(state.duplicateTarget).replace(/^task:/, ''),
+        String(state.duplicateTarget).replace(/^task:⟨?|⟩$/g, ''),
       );
       if (!target) {
         return promptError(
@@ -6350,7 +6350,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   });
   await describeTags(db, state.tagDescriptions ?? {});
   if (state.duplicateAction === 'link' && state.duplicateTarget) {
-    const target = await findTaskByShortId(db, String(state.duplicateTarget).replace(/^task:/, ''));
+    const target = await findTaskByShortId(db, String(state.duplicateTarget).replace(/^task:⟨?|⟩$/g, ''));
     if (target) await addRelated(db, created.id, target.id);
   }
   const followUpLine = [
@@ -7087,7 +7087,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   const lane = state.role ? { role: state.role } : {};
   let task: null | TaskRecord = null;
   if (state.task) {
-    task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+    task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
     if (!task)
       return promptError(
         { page: 'start', ...lane },
@@ -10066,7 +10066,7 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
   }
   let taskId: RecordId<'task'> | undefined;
   if (state.task) {
-    const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+    const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
     if (!task)
       return promptError(
         { page: 'note', ask: state.ask },
@@ -10122,7 +10122,7 @@ async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
   if (state.task) {
-    const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+    const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
     if (!task)
       return promptError(
         { page: 'discovery' },
@@ -10745,7 +10745,7 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
       'Send: {"page":"revise","task":"<short-id>","verify":"<done-when>"} (or "body"/"summary"/"tags") — revise never guesses target.',
       '{"help":"revise"} = rewrite done-when/body/summary/tags without starting task.',
     );
-  const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task)
     return promptError(
       { page: 'revise' },
@@ -11861,7 +11861,7 @@ async function runDeleteNote(db: Surreal, state: StepState): Promise<number> {
  */
 async function runShow(db: Surreal, state: StepState): Promise<number> {
   if (state.task !== undefined) {
-    const ref = state.task.replace(/^task:/, '');
+    const ref = state.task.replace(/^task:⟨?|⟩$/g, '');
     const task = await findTaskByShortId(db, ref);
     if (!task) {
       // Ids are opaque across tables, and `enrich`'s "task not found" on a LIVE shared-context row
@@ -12614,7 +12614,7 @@ async function runDelete(db: Surreal, state: StepState): Promise<number> {
       'Add "task": "<short-id>" — delete never guesses target.',
       '{"help":"delete"} = remove task permanently.',
     );
-  const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task)
     return promptError(
       { page: 'delete' },
@@ -13021,7 +13021,7 @@ async function runLinkContext(db: Surreal, state: StepState): Promise<number> {
         'prints ids.',
       '{"help":"link-context"} = cite existing shared-context row from task.',
     );
-  const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task)
     return promptError(
       { page: 'link-context', task: state.task, context: state.context },
@@ -13332,7 +13332,7 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
   const limit = typeof state.limit === 'number' && state.limit > 0 ? state.limit : 20;
 
   if (state.task !== undefined) {
-    const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+    const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
     if (!task)
       return promptError(
         { page: 'context', task: state.task },
@@ -13634,7 +13634,7 @@ async function runInterrupt(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
-  const target = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const target = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!target)
     return promptError(
       { page: 'interrupt' },
@@ -13762,7 +13762,7 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
 
   const seed = seedFrom(state);
   const found = state.task
-    ? await findTaskByShortId(db, state.task.replace(/^task:/, ''))
+    ? await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''))
     : await findMessageByShortId(db, (state.message ?? '').replace(/^msg:/, ''));
   if (!seed || !found)
     return promptError(
@@ -13886,7 +13886,7 @@ async function runMove(db: Surreal, state: StepState): Promise<number> {
       'Add "task": "<short-id>" — move requires target.',
       '{"help":"move"} = reparent task.',
     );
-  const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task)
     return promptError(
       { page: 'move' },
@@ -13915,7 +13915,7 @@ async function runMove(db: Surreal, state: StepState): Promise<number> {
   // `null` means root; an ABSENT parent re-prompts above, so the two never collapse into each
   // other. Resolved BEFORE the confirmation preview so a typo is refused where it is cheap,
   // rather than rendering a "→ root" prompt the caller would re-send verbatim.
-  const newParentId = state.parent === null ? null : state.parent.replace(/^task:/, '');
+  const newParentId = state.parent === null ? null : state.parent.replace(/^task:⟨?|⟩$/g, '');
   const newParent = newParentId === null ? null : await findTaskByShortId(db, newParentId);
   if (newParentId !== null && !newParent) {
     // Unresolvable used to fall through `newParentRecId || null` into moveTask(…, null): the task
@@ -13988,7 +13988,7 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
       'Add "task": "<short-id of duplicate>" — merge requires duplicate task.',
       '{"help":"merge"} = merge duplicate tasks.',
     );
-  const duplicate = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const duplicate = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!duplicate)
     return promptError(
       { page: 'merge' },
@@ -14009,7 +14009,7 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
 
-  const target = await findTaskByShortId(db, state.to.replace(/^task:/, ''));
+  const target = await findTaskByShortId(db, state.to.replace(/^task:⟨?|⟩$/g, ''));
   if (!target)
     return promptError(
       { page: 'merge', task: dupSid },
@@ -14347,7 +14347,7 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
       'Add "task": "<short-id>" — prioritize never guesses target.',
       '{"help":"prioritize"} = rank task above other work.',
     );
-  const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task)
     return promptError(
       { page: 'prioritize' },
@@ -14386,7 +14386,7 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
       ['after', state.after],
     ] as const) {
       if (value === undefined) continue;
-      const neighbour = await findTaskByShortId(db, value.replace(/^task:/, ''));
+      const neighbour = await findTaskByShortId(db, value.replace(/^task:⟨?|⟩$/g, ''));
       if (!neighbour)
         return promptError(
           { page: 'prioritize' },
@@ -14595,7 +14595,7 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
       'Send: {"page":"depends","task":"<short-id>","on":["<blocker-id>"]}',
       help,
     );
-  const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task)
     return promptError(
       { page: 'depends' },
@@ -14616,7 +14616,7 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
 
   const resolved: TaskRecord[] = [];
   for (const raw of named) {
-    const blocker = await findTaskByShortId(db, raw.replace(/^task:/, ''));
+    const blocker = await findTaskByShortId(db, raw.replace(/^task:⟨?|⟩$/g, ''));
     if (!blocker)
       return promptError(
         { page: 'depends' },
@@ -14735,7 +14735,7 @@ async function runReorder(db: Surreal, state: StepState): Promise<number> {
       'Add "task": "<short-id>" — reorder requires target.',
       '{"help":"reorder"} = change sort order.',
     );
-  const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task)
     return promptError(
       { page: 'reorder' },
@@ -14848,7 +14848,7 @@ async function runGroup(db: Surreal, state: StepState): Promise<number> {
     );
 
   const parent = state.parent
-    ? await findTaskByShortId(db, state.parent.replace(/^task:/, ''))
+    ? await findTaskByShortId(db, state.parent.replace(/^task:⟨?|⟩$/g, ''))
     : undefined;
   if (state.parent && !parent)
     return promptError(
@@ -14872,7 +14872,7 @@ async function runGroup(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
 
-  const childIds = normalizeList(state.children).map(id => id.replace(/^task:/, ''));
+  const childIds = normalizeList(state.children).map(id => id.replace(/^task:⟨?|⟩$/g, ''));
   if (childIds.length === 0)
     return promptError(
       { page: 'group', ...targetEcho },
@@ -15465,7 +15465,7 @@ async function runTopicForTask(db: Surreal, state: StepState): Promise<number> {
       '{"help":"topic"} = per-tag index of reusable context.',
     );
 
-  const ref = (state.task ?? '').replace(/^task:/, '');
+  const ref = (state.task ?? '').replace(/^task:⟨?|⟩$/g, '');
   const task = await findTaskByShortId(db, ref);
   if (!task)
     return promptError(
@@ -18284,7 +18284,7 @@ async function runRetag(db: Surreal, state: StepState): Promise<number> {
   await describeTags(db, state.tagDescriptions ?? {});
   let applied = 0;
   for (const shortId of taskIds) {
-    const task = await findTaskByShortId(db, shortId.replace(/^task:/, ''));
+    const task = await findTaskByShortId(db, shortId.replace(/^task:⟨?|⟩$/g, ''));
     if (!task || task.tags.includes(tag)) continue;
     await updateTaskFields(db, task.id, { tags: [...task.tags, tag] });
     applied++;
@@ -18298,7 +18298,7 @@ async function runRetag(db: Surreal, state: StepState): Promise<number> {
   // Tags just changed, which is one of the four moments the topic index is meant to be searched.
   // Pointed at the FIRST task named: one prompt per task would bury the delegated page below, and
   // the call it hands over carries the id, so retargeting it is an edit of one field.
-  const firstRef = taskIds[0]?.replace(/^task:/, '');
+  const firstRef = taskIds[0]?.replace(/^task:⟨?|⟩$/g, '');
   const promptFor = firstRef === undefined ? null : await findTaskByShortId(db, firstRef);
   if (promptFor) for (const line of await topicIndexPromptLines(db, promptFor)) console.log(line);
   console.log('');
@@ -18920,7 +18920,7 @@ export async function judgeSlowChecks(db: Surreal): Promise<void> {
         relaunchSlowCheck(p, true);
         continue;
       }
-      const id = new RecordId('task', p.job.task.replace(/^task:/, ''));
+      const id = new RecordId('task', p.job.task.replace(/^task:⟨?|⟩$/g, ''));
       const task = await getTask(db, id);
       if (!task) {
         settleSlowCheck(p, true);

@@ -32,7 +32,7 @@ export interface ReviewPlan {
  */
 export function involvedFromOrigin(originOut: string, landed: LaneTask[], incoming: LaneTask): LaneTask[] {
   const words = new Set(originOut.split(/[^\w:.-]+/).filter(Boolean));
-  const hit = landed.filter(t => t.id !== incoming.id && (words.has(t.id) || words.has(t.id.replace(/^task:/, ''))));
+  const hit = landed.filter(t => t.id !== incoming.id && (words.has(t.id) || words.has(t.id.replace(/^task:⟨?|⟩$/g, ''))));
   return [...hit, incoming];
 }
 

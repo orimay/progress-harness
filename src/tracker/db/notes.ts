@@ -33,7 +33,7 @@ export async function insertNote(
 
 /** Resolves a note's short id (`n` + 6 base36 chars, minted by `newNoteId`) to its full record. */
 export async function findNoteById(db: Surreal, id: string): Promise<ClaudeNoteRecord | undefined> {
-  const bare = id.replace(/^claude_note:/, '');
+  const bare = id.replace(/^claude_note:⟨?|⟩$/g, '');
   const [rows] = await db.query<[ClaudeNoteRecord[]]>('SELECT * FROM $id', {
     id: new RecordId('claude_note', bare),
   });

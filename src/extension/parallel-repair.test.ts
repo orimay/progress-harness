@@ -111,7 +111,7 @@ describe('broken hand-back under the running supervisor', () => {
     expect(out).toMatch(/^parallel: off/);
     expect(out).toContain('store locked');
     const id = /repair task: (\S+)/.exec(out)![1];
-    const repair = await getTask(db, new RecordId('task', id.replace(/^task:/, '')));
+    const repair = await getTask(db, new RecordId('task', id.replace(/^task:⟨?|⟩$/g, '')));
     expect(repair?.title).toContain('store locked');
     expect(parallelBlocks(dir)).toEqual([]);
   });

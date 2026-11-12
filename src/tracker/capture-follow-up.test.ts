@@ -107,7 +107,7 @@ describe('capture "followUpOf": a follow-up stays linked to the originating mess
       const board = stdout.slice(stdout.indexOf('Step: fulfillment'));
       expect(board).toContain('Step: fulfillment — 1 linked task unfinished.');
       expect(board).not.toContain('all tasks done');
-      expect(board).toContain(followUp!.id.replace(/^task:/, ''));
+      expect(board).toContain(followUp!.id.replace(/^task:⟨?|⟩$/g, ''));
     },
     TEST_TIMEOUT_MS,
   );

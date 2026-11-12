@@ -351,15 +351,17 @@ describe('triage supervisor — a run ends when its last triage step lands', () 
   it('stops the worker once its message leaves the queue, before the run exits by itself', async () => {
     const msg = await insertMessage(db, 'message the worker finishes');
     const stops: string[] = [];
+    // The stop can land while markMessageAddressed is still awaiting its own write.
     let release: () => void = () => undefined;
+    const released = new Promise<void>(resolve => {
+      release = resolve;
+    });
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: async message => {
         await markMessageAddressed(db, message.id);
         // The closing summary turn: the run would sit here until something stops it.
-        await new Promise<void>(resolve => {
-          release = resolve;
-        });
+        await released;
         return TriageSpawn.worked;
       },
       stopWorker: message => {

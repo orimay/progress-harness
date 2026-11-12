@@ -51,7 +51,7 @@ function snapshot(root: string): Record<string, string> {
 }
 
 const stampPath = (root: string, task: string) =>
-  join(root, '.guide', 'stamps', `${task.replace(/^task:/, '')}.json`);
+  join(root, '.guide', 'stamps', `${task.replace(/^task:⟨?|⟩$/g, '')}.json`);
 
 /** Stamp the tree for `task` unless it already has a stamp. */
 export function stampTree(root: string, task: string): void {

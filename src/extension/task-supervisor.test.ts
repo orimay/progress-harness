@@ -1333,7 +1333,7 @@ describe('task supervisor — a fresh claim by another lane is not dispatched on
         return TaskSpawn.worked;
       },
     });
-    sup.claimed(String(taken.id).replace(/^task:/, ''));
+    sup.claimed(String(taken.id).replace(/^task:⟨?|⟩$/g, ''));
     sup.start();
     await until(() => seen.length === 1);
 

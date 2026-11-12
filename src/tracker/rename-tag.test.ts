@@ -52,7 +52,7 @@ beforeEach(async () => {
 
 test('a rename writes only the tag row: every row keeps its link and reads the new name', async () => {
   await seed('charts', 'drawing charts');
-  const [before] = await db.query<[unknown[]]>('SELECT * FROM task, context, topic, skill');
+  const [before] = await db.query<[unknown[]]>('SELECT * FROM task, context, topic, skill ORDER BY id');
   const texts: string[] = [];
 
   expect(await renameTag(db, 'charts', 'dataviz', recordingEmbed(texts))).toEqual({ merged: false, reembedded: 1 });
@@ -63,7 +63,7 @@ test('a rename writes only the tag row: every row keeps its link and reads the n
   );
   expect(names).toEqual([{ name: 'dataviz', description: 'drawing charts' }]);
   // Only the embedding moved: every other field of every row is as it was.
-  const [after] = await db.query<[Record<string, unknown>[]]>('SELECT * FROM task, context, topic, skill');
+  const [after] = await db.query<[Record<string, unknown>[]]>('SELECT * FROM task, context, topic, skill ORDER BY id');
   const stripped = (rows: unknown[]) =>
     (rows as Record<string, unknown>[]).map(({ embedding: _e, tags: _t, ...rest }) => rest);
   expect(stripped(after)).toEqual(stripped(before));

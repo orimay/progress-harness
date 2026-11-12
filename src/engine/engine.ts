@@ -556,7 +556,7 @@ export type TaskChangeResult =
 
 /** `task:abc` and `abc` are the same task — the tracker prints both forms. */
 function sameTask(a: string, b: string): boolean {
-  const bare = (id: string): string => id.trim().replace(/^task:/, '');
+  const bare = (id: string): string => id.trim().replace(/^task:⟨?|⟩$/g, '');
   return bare(a) !== '' && bare(a) === bare(b);
 }
 
@@ -584,11 +584,11 @@ export function routeTaskChange(input: TaskChangeInput): TaskChangeResult {
   }
   return {
     action: 'notify',
-    task: active.replace(/^task:/, ''),
+    task: active.replace(/^task:⟨?|⟩$/g, ''),
     message: taskChangedBlock({
       notice: input.notice,
       guideCmd: input.channel.guideCmd,
-      task: active.replace(/^task:/, ''),
+      task: active.replace(/^task:⟨?|⟩$/g, ''),
     }),
   };
 }

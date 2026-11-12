@@ -47,7 +47,7 @@ function laneOf(update: WorkerUpdate): WorkerRole {
  */
 export function shortTaskId(id: string | undefined): string | undefined {
   if (!id) return undefined;
-  return id.startsWith('task:') ? id.slice('task:'.length) : id;
+  return id.replace(/^task:⟨?|⟩$/g, '');
 }
 
 /**

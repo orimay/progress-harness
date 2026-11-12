@@ -53,7 +53,7 @@
       <div :class="ui.meta()">
         <span>slow check · {{ c.state }}</span>
         <span :class="ui.mono()">{{ slowCheckElapsed(c, now) }}</span>
-        <span :class="ui.mono()">{{ c.task.replace(/^task:/, '') }}</span>
+        <span :class="ui.mono()">{{ c.task.replace(/^task:⟨?|⟩$/g, '') }}</span>
         <code :class="ui.mono()">{{ c.cmd }}</code>
       </div>
       <div :class="ui.reason()">{{ c.reason }}</div>

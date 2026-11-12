@@ -55,7 +55,7 @@ export async function editGuidance(
   text: string,
   rule: string,
 ): Promise<void> {
-  const result = await editTopicEntry(db, new RecordId('topic', entryId.replace(/^topic:/, '')), { tags, text, rule });
+  const result = await editTopicEntry(db, new RecordId('topic', entryId.replace(/^topic:⟨?|⟩$/g, '')), { tags, text, rule });
   if ('refused' in result) throw new Error(`Not saved: ${result.refused}`);
 }
 

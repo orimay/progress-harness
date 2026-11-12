@@ -11,6 +11,7 @@
  */
 import { CLI, ExitSignal } from './cli-env.ts';
 import { embedderLoaded, registerModelEmbedder } from './embed-model.ts';
+import { EMBEDDING_DIM, setEmbedder } from './embed.ts';
 import { cliMain } from './index.ts';
 
 /**
@@ -54,7 +55,10 @@ async function main(): Promise<void> {
   CLI.stdin = process.stdin;
   // Real vectors for this process. Lazy inside — nothing is loaded until a page actually embeds —
   // so the pages that never touch a vector (nearly all of them) are unaffected.
-  if (process.env.GUIDE_EMBEDDER !== 'zero') registerModelEmbedder();
+  // `zero` asked for the inert vectors on purpose, so the "no embedder registered" warning is noise.
+  if (process.env.GUIDE_EMBEDDER === 'zero')
+    setEmbedder(texts => Promise.resolve(texts.map(() => new Array<number>(EMBEDDING_DIM).fill(0))));
+  else registerModelEmbedder();
   if (!process.env.GUIDE_PROJECT_ROOT) {
     process.env.GUIDE_PROJECT_ROOT = process.cwd();
     process.env.GUIDE_DB_DIR = process.cwd();

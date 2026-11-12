@@ -1444,7 +1444,7 @@ export function effectiveStates(tasks: TaskRecord[]): Map<string, EffectiveTaskS
 /** The shape `recordLiteralList` accepts for a `task` id — used by the one caller that has to
  * ASK before interpolating (`findStaleFormalLinks` reads ids that a direct DB edit wrote, and a
  * malformed one is a finding, not a crash). */
-const TASK_RECORD_SHAPE = /^task:[A-Za-z0-9_]+$/;
+const TASK_RECORD_SHAPE = /^task:(?:[A-Za-z0-9_]+|⟨[A-Za-z0-9_]+⟩)$/;
 
 /**
  * A record-id array spelled as a SurrealQL LITERAL list, `[task:a, task:b]`.
@@ -1471,7 +1471,8 @@ function recordLiterals(
   table: 'context' | 'task',
   ids: readonly { toString(): string }[],
 ): string[] {
-  const shape = new RegExp(`^${table}:[A-Za-z0-9_]+$`);
+  // SDK 2.2+ prints an id that starts with a digit escaped, `task:⟨39w1…⟩`; both spellings are safe.
+  const shape = new RegExp(`^${table}:(?:[A-Za-z0-9_]+|⟨[A-Za-z0-9_]+⟩)$`);
   return ids.map(id => {
     const text = id.toString();
     if (!shape.test(text)) throw new Error(`unsafe record id: ${text}`);
@@ -2970,7 +2971,9 @@ export async function getTask(db: Surreal, id: RecordId<'task'>): Promise<null |
  */
 export function stripTablePrefix(token: string, table: 'context' | 'message' | 'task'): string {
   const prefix = `${table}:`;
-  return token.startsWith(prefix) ? token.slice(prefix.length) : token;
+  const bare = token.startsWith(prefix) ? token.slice(prefix.length) : token;
+  // SDK 2.2+ `RecordId.toString()` wraps an id that starts with a digit: `task:⟨39w1…⟩`.
+  return /^⟨[A-Za-z0-9_]+⟩$/.test(bare) ? bare.slice(1, -1) : bare;
 }
 
 /** Resolves a display-form short id (the `RecordId.id` suffix shown everywhere in the UI, e.g.

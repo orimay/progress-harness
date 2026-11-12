@@ -290,11 +290,11 @@
    *  known (a worker taken over from a previous window). */
   function messageLine(m: { id: string; text?: string }): string {
     const line = m.text?.split('\n').map(l => l.trim()).find(Boolean);
-    return line ? `“${line}”` : `message ${m.id.replace(/^message:/, '')}`;
+    return line ? `“${line}”` : `message ${m.id.replace(/^message:⟨?|⟩$/g, '')}`;
   }
 
   function messageTitle(m: { id: string; text?: string }): string {
-    const id = m.id.replace(/^message:/, '');
+    const id = m.id.replace(/^message:⟨?|⟩$/g, '');
     return m.text
       ? `The message this worker is triaging (${id}):\n\n${m.text}`
       : `This worker is triaging message ${id}. It was taken over from a previous window, which did not pass on the message's words.`;
@@ -613,7 +613,7 @@
 
   /** The tasks triage has filed from this message so far, as the Tasks tab holds them. */
   function filedFrom(m: { id: string }): BoardTask[] {
-    const id = m.id.replace(/^message:/, '');
+    const id = m.id.replace(/^message:⟨?|⟩$/g, '');
     return props.tasks.filter(t => t.messages?.some(x => x.id === id));
   }
 

@@ -1,17 +1,13 @@
-import { RecordId, type Surreal } from 'surrealdb';
+import type { Surreal } from 'surrealdb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from './engine.ts';
-import { applySchema, msOf, type TaskRecord, type TopicRecord } from './schema.ts';
-import { insertTask } from './tasks.ts';
+import { msOf } from './schema.ts';
 import { addTopicEntry, listTopicEntries, pickRuleTag, ruleTextProblem } from './topics.ts';
 
 /**
- * FLAT GUIDANCE TAGS (user message up7ub4paip4c2bgs3akv): "no tags inside tags", `ui` must be
- * creatable beside a legacy `mobile-app/ui`, one instruction may carry several tags and
- * several instructions may share one.
+ * FLAT GUIDANCE TAGS (user message up7ub4paip4c2bgs3akv): "no tags inside tags"; one
+ * instruction may carry several tags and several instructions may share one.
  */
-
-const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 
 let db: Surreal;
 
@@ -49,37 +45,6 @@ describe('a new tag is one flat subject', () => {
 
   it('still files under a lane tag, which code owns', () => {
     expect(pickRuleTag('lane/task', [], {})).toEqual({ tag: 'lane/task', reused: true });
-  });
-});
-
-describe('legacy slashed tags migrate to flat ones', () => {
-  it('splits `mobile-app/ui` into its parts on topics and tasks, keeping every rule and lane tag', async () => {
-    const rule = 'Touch targets are 44px or larger\nEvery tappable control.';
-    const task = await insertTask(
-      db,
-      { title: 'Restyle the panel', summary: 's', tags: ['mobile-app/ui', 'lane/task'] },
-      { embedding: ZERO_EMBEDDING },
-    );
-    // That build stored tag names, not `tag` ids.
-    await db.query(
-      `DEFINE FIELD OVERWRITE tags ON task TYPE array<string> DEFAULT [];
-       UPDATE task SET tags = tags.name;
-       DEFINE FIELD OVERWRITE tags ON topic TYPE array<string>;
-       CREATE $id SET tags = $tags, text = $text`,
-      { id: new RecordId('topic', 'tlegacy'), tags: ['mobile-app/ui', 'lane/task', 'ui'], text: rule },
-    );
-
-    // A store defined by the build before this one: its recorded DDL hash differs.
-    await db.query('DELETE schema_version:current');
-    await applySchema(db);
-
-    const [topics] = await db.query<[TopicRecord[]]>('SELECT * FROM topic');
-    expect(topics).toHaveLength(1);
-    expect(topics?.[0]?.text).toBe(rule);
-    expect(topics?.[0]?.tags).toEqual(['mobile-app', 'ui', 'lane/task']);
-    const [tasks] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
-    expect(tasks?.[0]?.tags).toEqual(['mobile-app', 'ui', 'lane/task']);
-    expect((await listTopicEntries(db, 'ui')).map(e => e.text)).toEqual([rule]);
   });
 });
 

@@ -330,7 +330,7 @@ export const LIVE_CLAIM_RECHECK_MS = 30_000;
  */
 export const DISPATCH_CAP = { max: 6, windowMs: 3_600_000 };
 
-const bareId = (id: unknown): string => String(id).replace(/^task:/, '');
+const bareId = (id: unknown): string => String(id).replace(/^task:⟨?|⟩$/g, '');
 const PATH_RE = /(?:[\w.-]+\/)+[\w.-]+\.\w+/g;
 
 /**
@@ -948,6 +948,11 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         waiting = null;
       }
 
+      // The pick is a read from before the awaits above: a worker can land this very task in
+      // between (its end runs on its own promise), and serving the stale row runs it twice.
+      const fresh = await getTask(db, next.id).catch(() => null);
+      if (stopped) return;
+      if (!fresh || fresh.state !== next.state || laneBusy(fresh)) continue;
       dispatched.add(key);
       dispatchTimes.set(key, [...(dispatchTimes.get(key) ?? []), Date.now()]);
       const claimed = await claimForDispatch(db, next);
@@ -971,7 +976,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const weaveLane = new WeaveLane();
   const reopen = async (id: string): Promise<void> => {
     const db = await deps.connect();
-    await setTaskState(db, new RecordId('task', id.replace(/^task:/, '')), 'open');
+    await setTaskState(db, new RecordId('task', id.replace(/^task:⟨?|⟩$/g, '')), 'open');
   };
   const fileRepairTask = async (t: { summary: string; ask: string }): Promise<string> => {
     const row = await insertTask(await deps.connect(), {
@@ -1195,7 +1200,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     },
     state: () => state,
     claimed: id => {
-      dispatched.add(id.startsWith('task:') ? id : `task:${id}`);
+      // Keyed the way `String(task.id)` prints it: 4.0 brackets an id that starts with a digit.
+      dispatched.add(String(new RecordId('task', bareId(id))));
     },
   };
 }

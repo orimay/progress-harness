@@ -115,7 +115,7 @@ describe('a new task queues behind existing work', () => {
     await step(db, { page: 'move', task: older, parent, confirm: true });
     expect(await next(db)).toBe(older);
     const [forest] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task');
-    expect(foldServeOrder(forest, forest).order.map(id => id.replace(/^task:/, ''))).toEqual([older, newer, parent]);
+    expect(foldServeOrder(forest, forest).order.map(id => id.replace(/^task:⟨?|⟩$/g, ''))).toEqual([older, newer, parent]);
   });
 });
 
@@ -152,7 +152,7 @@ describe('a running task keeps its place in the serve order', () => {
     const other = await capture(db, 'Other');
     await db.query("UPDATE $id SET state = 'in_progress'", { id: running.id });
     const [forest] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task');
-    expect(foldServeOrder(forest, forest).order.map(id => id.replace(/^task:/, ''))).toEqual([
+    expect(foldServeOrder(forest, forest).order.map(id => id.replace(/^task:⟨?|⟩$/g, ''))).toEqual([
       shortId(finding.id),
       shortId(running.id),
       parent,

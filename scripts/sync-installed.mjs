@@ -20,6 +20,10 @@
  * folder — which has only the two deps `vsce` packed. Without this link the installed copy falls
  * back to zero vectors and every similarity search scores `NaN`. A symlink because the real tree
  * is ~345 MB of onnxruntime; `vsce` still ships neither (see `package-vsix.mjs`'s RUNTIME_DEPS).
+ *
+ * `surrealdb` and `typebox` are linked for the same reason: the copies `vsce` packed go stale. The
+ * installed tree kept surrealdb 2.0.8 after the project moved to 2.2.2 for SurrealDB 4.0, every
+ * readiness probe failed against the 4.0 daemon, and the wedge check SIGTERMed healthy daemons.
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -80,5 +84,5 @@ function linkDep(name) {
   symlinkSync(src, dest, 'dir');
 }
 
-linkDep('@huggingface/transformers');
+for (const name of ['@huggingface/transformers', 'surrealdb', 'typebox']) linkDep(name);
 console.log(`sync-installed: copied dist/ + package.json + media/ → ${installed}`);

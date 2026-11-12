@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, execSync, spawn } from '../../shared/low-priority.ts';
+import { type ChildProcess, execFile, spawn } from '../../shared/low-priority.ts';
 import {
   closeSync,
   existsSync,
@@ -426,7 +426,7 @@ export async function stopWedgedWebsocketDaemon(
  * instead of re-typing the string. NOTE `package.json`'s `surrealdb` dependency is the CLIENT
  * library on a different version line — do not "reconcile" the two.
  */
-export const SURREAL_VERSION = '3.2.4';
+export const SURREAL_VERSION = '4.0.1';
 
 /** `surreal version` prints `3.0.0 for macos on aarch64`; the leading semver is the whole answer.
  * Measured on this machine 2026-09-07 — `~/.surrealdb/surreal version` exits 0 with that line. */
@@ -450,8 +450,7 @@ export function surrealVersionReport(
     '  That path is the binary tracker SPAWNS. `surreal` on PATH may be a different build, so ' +
     '`surreal version` answers the wrong question; run recovery commands with that path, never ' +
     'bare `surreal`, or the store opens under an engine that did not write it.\n' +
-    '  To install the pinned build: curl -sSf https://install.surrealdb.com | sh -s -- --version ' +
-    `v${SURREAL_VERSION}`
+    '  The pinned build is put there by the extension build (scripts/fetch-surreal.mjs pins the same version).'
   );
 }
 
@@ -472,55 +471,28 @@ async function readSurrealVersion(binPath: string): Promise<string | undefined> 
 }
 
 /**
- * The pinned `surreal` binary, installing it only if nothing is there at all.
+ * The `surreal` binary this build ships: `dist/bin/surreal`, put there by
+ * `scripts/fetch-surreal.mjs` (checksum-pinned, refreshed on every build). Found by walking up from
+ * this module, which is `dist/` in the bundle and `src/tracker/db/` under the tests.
  *
- * The two branches treat a version mismatch ASYMMETRICALLY on purpose:
- *  · An EXISTING binary only WARNS and proceeds. Throwing would lock every Claude session on this
- *    machine out of its live tracker the moment the user upgraded their own surreal, and this
- *    process is usually the only route back in. The pin is here to make the divergence sayable.
- *  · A FRESH auto-install that lands on something other than the pin FAILS. That branch is what
- *    produced the "build nobody chose" in the first place (it used to take `latest.txt`, v3.2.4 on
- *    2026-09-07), and at that point no store exists and no daemon is running, so nothing is being
- *    protected by proceeding.
+ * Never `~/.surrealdb` or PATH: those hold whatever build the user last installed, and a store
+ * written by one engine must not be reopened by an older one.
  */
 async function ensureBinary(): Promise<string> {
-  const surrealBin = join(homedir(), '.surrealdb', 'surreal');
-  if (existsSync(surrealBin)) {
-    const report = surrealVersionReport(await readSurrealVersion(surrealBin), surrealBin);
-    if (report !== undefined) console.warn(`WARNING: ${report}`);
-    return surrealBin;
+  for (let dir = __dirname; ; dir = dirname(dir)) {
+    const exe = process.platform === 'win32' ? 'surreal.exe' : 'surreal';
+    for (const bin of [join(dir, 'bin', exe), join(dir, 'dist', 'bin', exe)]) {
+      if (!existsSync(bin)) continue;
+      const report = surrealVersionReport(await readSurrealVersion(bin), bin);
+      if (report !== undefined) throw new Error(`Refusing to spawn SurrealDB.\n${report}`);
+      return bin;
+    }
+    if (dirname(dir) === dir) break;
   }
-
-  console.log(`SurrealDB not found. Installing v${SURREAL_VERSION}...`);
-  try {
-    // `--version` is a real installer flag, not a guess: https://install.surrealdb.com (read
-    // 2026-09-07) parses `-v|--version` into `VERSION`, builds its download URL from it, and
-    // `download.surrealdb.com/latest.txt` returns a `v`-prefixed tag — hence the `v` here.
-    execSync(`curl -sSf https://install.surrealdb.com | sh -s -- --version v${SURREAL_VERSION}`, {
-      stdio: 'inherit',
-      timeout: 60000,
-    });
-  } catch {
-    throw new Error(
-      'Failed to install SurrealDB. Install manually:\n' +
-        `  curl -sSf https://install.surrealdb.com | sh -s -- --version v${SURREAL_VERSION}\n` +
-        'Then retry.',
-    );
-  }
-
-  if (!existsSync(surrealBin)) {
-    throw new Error(
-      `SurrealDB installed but binary not found at ${surrealBin}. The installer prefers ` +
-        '/usr/local/bin and falls back to ~/.surrealdb only when that is not writable, so check ' +
-        'whether it landed on your PATH instead.',
-    );
-  }
-  const report = surrealVersionReport(await readSurrealVersion(surrealBin), surrealBin);
-  if (report !== undefined) {
-    throw new Error(`Refusing to spawn a just-installed SurrealDB.\n${report}`);
-  }
-  console.log(`SurrealDB v${SURREAL_VERSION} installed successfully.`);
-  return surrealBin;
+  throw new Error(
+    `SurrealDB ${SURREAL_VERSION} is not bundled next to ${__dirname}. Rebuild ` +
+      'the extension; its build fetches it into dist/bin.',
+  );
 }
 
 /** Where a project's `surreal` processes write their own stdout/stderr, so a start failure can
@@ -608,6 +580,9 @@ export async function startDaemon(root: string, port: number, namespace: string)
         `surrealkv:${root}/.guide/db`,
       ],
       {
+        // The value log never shrinks (surrealkv#508): it grew one store to 51G over 14M of live
+        // data. With it off, every value lives in the LSM tables, which compaction does reclaim.
+        env: { ...process.env, SURREAL_SURREALKV_ENABLE_VLOG: 'false' },
         detached: true,
         // Not `'ignore'`: surreal's own diagnosis of why it never answered (a bind failure, or the
         // "IO error ... lock" a SECOND writer on one surrealkv store gets) was being discarded, so
@@ -1586,7 +1561,7 @@ export async function connectDb(root: string): Promise<Surreal> {
   // collision with some other lane's page write — and explains why re-running is safe.
   // ONE retry layer, as before — it re-runs the DDL and the probe too, which is safe by the same
   // argument that lets the batch be re-applied at all.
-  await retryOnConflict(() => applySchema(db, root, run => withSchemaLock(root, run)));
+  await retryOnConflict(() => applySchema(db, run => withSchemaLock(root, run)));
   // The counters that used to be loose files in `.guide/` are rows now (db/session-state.ts).
   // Nothing writes the files any more, so this is a one-way clean-up rather than a sync — but it
   // runs on every connect rather than once, because "once" would need a marker of its own and the

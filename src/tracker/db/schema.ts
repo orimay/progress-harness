@@ -869,14 +869,8 @@ export interface TopicRecord {
  * on the native daemon — v3.0.0 originally, re-verified on the v3.2.4 it is now pinned to — and on
  * @surrealdb/wasm 3.0.3 mem:// — no capability flags, no fallback needed). Only `IF NOT EXISTS`/`OVERWRITE` idempotency modifiers were added.
  */
-/**
- * `root` (optional) is the resolved project root of the tracker being connected — the folder
- * identity that binds every task to the project it belongs to. It is only known at connect time
- * (connectDb), never inside a mem:// test DB, so it is threaded through the schema application.
- */
 export async function applySchema(
   db: Surreal,
-  root?: string,
   serializeRepairs: <T>(run: () => Promise<T>) => Promise<T> = run => run(),
 ): Promise<void> {
   // The DDL half runs only when the store's recorded `SCHEMA_DDL_HASH` differs from this build's
@@ -887,10 +881,9 @@ export async function applySchema(
   if (!(await schemaDdlCurrent(db))) await applySchemaDdl(db);
   // The REPAIR half is a write over the whole `task` table, so it runs ONLY when a read-only
   // probe says some row still needs it. See `schemaRepairsPending`.
-  if (!(await schemaRepairsPending(db, root))) return;
+  if (!(await schemaRepairsPending(db))) return;
   await serializeRepairs(async () => {
     await db.query(SCHEMA_REPAIRS);
-    if (root) await db.query(CREATOR_BACKFILL, { root });
     // Imported here, not at the top: tasks.ts imports this module.
     await (await import('./tasks.ts')).rehomeRootFindings(db);
   });
@@ -957,25 +950,13 @@ async function schemaDdlCurrent(db: Surreal): Promise<boolean> {
  * Any failure answers TRUE: the pre-fix behaviour (apply, retried and serialised underneath) is
  * always safe, so a probe that cannot run must never be the reason a tracker stays unmigrated.
  */
-export async function schemaRepairsPending(db: Surreal, root?: string): Promise<boolean> {
+export async function schemaRepairsPending(db: Surreal): Promise<boolean> {
   try {
-    const [taskRepairs, linkedBackfill, creatorBackfill] = await db.query<
-      [boolean, boolean, boolean]
-    >(
-      `-- One scan, eight conditions: the legacy 'question' state, the legacy 'flagged' state, the
-       -- legacy 'clarify' state (renamed 'feedback'), the started_at invariant, a tag still held
-       -- as a name, a slashed tag, a
-       -- question missing its id, and the task_questions_state sweep. Each disjunct is the WHERE of the pass that
-       -- would fix it, so "matches nothing" means "nothing to write" by construction rather than
-       -- by a claim kept in a second place.
+    const [pending] = await db.query<[boolean]>(
+      `-- Each disjunct is the WHERE of the pass that would fix it, so "matches nothing" means
+       -- "nothing to write" by construction rather than by a claim kept in a second place.
        RETURN array::len((SELECT VALUE id FROM task
-         WHERE state = 'question'
-            OR state = 'flagged'
-            OR state = 'clarify'
-            OR (state != 'in_progress' AND started_at != NONE)
-            OR array::any(tags ?? [], |$t| type::is_string($t))
-            OR array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/') AND !string::starts_with($t.name, 'moment/'))
-            OR array::len((questions ?? []).filter(|$q| $q.id = NONE OR $q.id = '')) > 0
+         WHERE (state != 'in_progress' AND started_at != NONE)
             OR (state != 'questions' AND state != 'done' AND state != 'archived'
                 AND array::len((questions ?? []).filter(|$q| !$q.answer AND !$q.settled)) > 0)
          LIMIT 1)) > 0
@@ -984,16 +965,9 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
            LIMIT 1)) > 0
          -- No LIMIT here: with it this WHERE (a filter over linked messages) intermittently
          -- matched nothing on @surrealdb/wasm while the unlimited SELECT found the row.
-         OR array::len((SELECT VALUE id FROM task WHERE ${ROOT_FINDING_WHERE})) > 0;
-       -- The two marker-guarded backfills: pending exactly when their own guard would let them run.
-       RETURN !(array::len((SELECT VALUE id FROM migration:linked_processed_backfill)) > 0
-         OR array::len((SELECT VALUE id FROM message WHERE processed_at != NONE LIMIT 1)) > 0);
-       RETURN !(array::len((SELECT VALUE id FROM migration:creator_backfill)) > 0
-         OR array::len((SELECT VALUE id FROM task WHERE creator != NONE LIMIT 1)) > 0);`,
+         OR array::len((SELECT VALUE id FROM task WHERE ${ROOT_FINDING_WHERE})) > 0;`,
     );
-    // `root` absent (mem:// test DBs) = no project folder to bind to, so that backfill never runs
-    // and its pending flag is not a reason to open a write transaction.
-    return taskRepairs || linkedBackfill || (root !== undefined && creatorBackfill);
+    return pending;
   } catch {
     return true;
   }
@@ -1029,15 +1003,6 @@ const SCHEMA_DDL = `
     RETURN array::distinct(($tags ?? []).map(|$t| IF type::is_record($t) { $t } ELSE {
       (SELECT VALUE id FROM tag WHERE name = $t)[0] ?? (CREATE ONLY tag SET name = $t RETURN VALUE id) }));
   };
-  -- skill_tag:<tag> held skill tags' meanings; they move to tag.description and the table goes.
-  -- Defined first so a store that never had it reads empty instead of failing; idempotent, since
-  -- the table is gone after the first run. Runs before any fn::tag_refs below, which would
-  -- otherwise create a row under one of its names first. INSERT, not FOR: the wasm engine refuses
-  -- 'FOR $x IN (SELECT ...)' ("Cannot execute statement using value: NONE").
-  DEFINE TABLE IF NOT EXISTS skill_tag SCHEMAFULL;
-  DEFINE FIELD IF NOT EXISTS meaning ON skill_tag TYPE string;
-  INSERT INTO tag (SELECT record::id(id) AS name, meaning AS description FROM skill_tag);
-  REMOVE TABLE IF EXISTS skill_tag;
 
   -- =====================================================================
   -- task table
@@ -1074,7 +1039,7 @@ const SCHEMA_DDL = `
     REFERENCE ON DELETE UNSET;   -- safety net; in practice children are deleted recursively by the db.ts helper first
   DEFINE FIELD IF NOT EXISTS sort_order  ON task TYPE int DEFAULT 0;          -- tasks.ts assigns creation time in ms on insert
   DEFINE FIELD IF NOT EXISTS summary     ON task TYPE string;                 -- ~10 words; display + embedding
-  DEFINE FIELD OVERWRITE     tags        ON task TYPE array<record<tag>> DEFAULT [];  -- names → fn::tag_refs; rows still holding names convert in SCHEMA_REPAIRS
+  DEFINE FIELD OVERWRITE     tags        ON task TYPE array<record<tag>> DEFAULT [];  -- names → fn::tag_refs
   DEFINE FIELD IF NOT EXISTS original    ON task TYPE option<string>;         -- verbatim user message
   DEFINE FIELD IF NOT EXISTS verify      ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS acs         ON task TYPE option<array<string>>;  -- AC texts this task was extracted for / linked to (see TaskRecord.acs)
@@ -1118,6 +1083,9 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS questions[*].summary    ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS questions[*].answer     ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS questions[*].answered_at ON task TYPE option<datetime>;
+  DEFINE FIELD IF NOT EXISTS questions[*].asked_at   ON task TYPE option<datetime>;
+    -- Written since the ask-batch ordering, but undefined until 2026-11-11: 3.x SCHEMAFULL dropped it
+    -- silently, 4.0 refuses the write. Rows asked before then carry none.
     -- Settlement (see TaskQuestion.settled): the resolution recorded EVIDENCE already determines,
     -- written by a worker and kept OUT of the answer field so it can never be replayed as the user's
     -- words. settled counts as resolved in the event below; settled_by names what determined
@@ -1188,7 +1156,13 @@ const SCHEMA_DDL = `
     -- moved to another folder is created there with its original stamp (db/folder-move.ts);
     -- without $value, a move re-stamped every row with the moment of the move.
     -- OVERWRITE, not IF NOT EXISTS: every tracker on disk already has the $value-less clause.
-  DEFINE FIELD IF NOT EXISTS updated_at  ON task TYPE datetime VALUE time::now();
+  -- A write that moves only the embedding (a tag rename re-embeds) is not an edit: kept. The row
+  -- being written lists unset fields as NONE, the stored one omits them, so NONEs are dropped.
+  DEFINE FIELD OVERWRITE updated_at  ON task TYPE datetime
+    VALUE IF $before != NONE
+      AND object::from_entries(object::entries(object::remove($this, ['embedding', 'updated_at'])).filter(|$e| $e[1] != NONE))
+        = object::remove((SELECT * FROM ONLY $this.id), ['embedding', 'updated_at'])
+    { $before } ELSE { time::now() };
   DEFINE FIELD IF NOT EXISTS creator     ON task TYPE option<string>;         -- project root path owning this task (see TaskRecord.creator)
   DEFINE FIELD IF NOT EXISTS started_at  ON task TYPE option<datetime>;       -- start of the current in-progress run (liveness AX)
   DEFINE FIELD IF NOT EXISTS entered_at  ON task TYPE option<datetime>;       -- branch first entered (see TaskRecord.entered_at)
@@ -1429,27 +1403,6 @@ const SCHEMA_DDL = `
 
   REMOVE INDEX IF EXISTS topic_tags ON topic;
 
-  -- Migration of the single-tag shape (one string field 'tag'): each such row becomes the same
-  -- entry under a one-element 'tags' list, then the old field and its index go. Relaxed to an
-  -- option first so the row can drop it. Idempotent: once no row holds 'tag', the UPDATE matches
-  -- nothing, and this block re-runs only when SCHEMA_DDL's hash changes.
-  DEFINE FIELD OVERWRITE tag ON topic TYPE option<string>;
-  -- The wasm engine evaluates SET on rows the WHERE rejects too: '[tag]' would be '[NONE]' there,
-  -- and fn::tag_refs would create a nameless tag row.
-  UPDATE topic SET tags = fn::tag_refs([tag].filter(|$n| $n != NONE)), tag = NONE WHERE tag != NONE;
-  REMOVE INDEX IF EXISTS topic_tag ON topic;
-  REMOVE FIELD IF EXISTS tag ON topic;
-  -- Tags are FLAT (user message up7ub4paip4c2bgs3akv): an old '<area>/<subject>' tag becomes its
-  -- parts, so 'mobile-app/ui' is filed under 'mobile-app' and 'ui' and no rule is lost.
-  -- Tasks carrying the old tag get the same parts in SCHEMA_REPAIRS. Lane and moment tags
-  -- ('lane/task', 'moment/start') are code's scope tags and stay. Idempotent: once no other tag
-  -- holds '/', the UPDATE matches nothing.
-  -- Reads names: it runs before the record<tag> conversion below, and only rows still holding
-  -- names can carry a slashed one. An id passes through: the wasm engine evaluates SET on rows the
-  -- WHERE rejects too, and those may already hold ids.
-  UPDATE topic SET tags = fn::tag_refs(array::distinct(array::flatten(tags.map(|$t|
-      IF type::is_record($t) OR string::starts_with($t, 'lane/') OR string::starts_with($t, 'moment/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') }))))
-    WHERE array::any(tags.filter(|$t| type::is_string($t)), |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/') AND !string::starts_with($t, 'moment/'));
 
   -- =====================================================================
   -- claude_note table (see ClaudeNoteRecord) — Mechanism B: something the USER asked CLAUDE,
@@ -1714,55 +1667,11 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS location    ON skill TYPE option<string>;
   DEFINE FIELD OVERWRITE     tags        ON skill TYPE option<array<record<tag>>>;
 
-  -- Rows from before tags were record<tag> links still hold names: each becomes the tag's id,
-  -- creating the tag row a name lacks. updated_at is held for the pass — a format change is not
-  -- an edit. Task rows convert in SCHEMA_REPAIRS (this half writes no task row). Idempotent: the
-  -- WHERE matches only rows still holding a name.
-  DEFINE FIELD OVERWRITE updated_at ON context TYPE datetime VALUE $value;
-  UPDATE context SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
-  DEFINE FIELD OVERWRITE updated_at ON context TYPE datetime VALUE time::now();
-  DEFINE FIELD OVERWRITE updated_at ON topic TYPE datetime VALUE $value;
-  UPDATE topic SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
-  -- The flat-tag pass above once split moment tags too, so 'moment/start' sat as 'moment' +
-  -- 'start' (t5wbd431r6i9cfp1k9co): fold them back. Guarded inside SET as well, since the wasm
-  -- engine evaluates it on rows the WHERE rejects and fn::tag_refs would create the moment tag
-  -- for a row that only carries 'start'. An entry with 'moment' and no moment word is left alone:
-  -- it would end with no tag. Idempotent: once no entry holds 'moment', nothing matches.
-  UPDATE topic SET tags = IF array::any(tags, |$t| $t.name = 'moment')
-      AND array::any(tags, |$t| $t.name IN ['start', 'progress', 'end']) {
-      fn::tag_refs(array::distinct(array::flatten(tags.map(|$t|
-        IF $t.name = 'moment' { [] } ELSE IF $t.name IN ['start', 'progress', 'end'] { ['moment/' + $t.name] } ELSE { [$t] }))))
-    } ELSE { tags }
-    WHERE array::any(tags, |$t| $t.name = 'moment') AND array::any(tags, |$t| $t.name IN ['start', 'progress', 'end']);
-  DEFINE FIELD OVERWRITE updated_at ON topic TYPE datetime VALUE time::now();
-  UPDATE skill SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
-
   -- Where one-time migrations record that they ran. Without this the backfill below cannot tell
   -- a pre-lifecycle row from one a human deliberately sent back for re-processing.
   DEFINE TABLE IF NOT EXISTS migration SCHEMAFULL;
   DEFINE FIELD IF NOT EXISTS ran_at ON migration TYPE datetime VALUE $before OR time::now();
     -- $before wins, so the stamp records the FIRST run (same idiom as message.created_at).
-
-  -- Tasks tagged while the split moment rows sat in the topic index carry the words as subjects
-  -- ('start', 'end'), which name none: strip them ONCE, so a subject someone names later stays.
-  -- updated_at held, as in the task tag pass of SCHEMA_REPAIRS. Rows still holding names convert
-  -- there.
-  IF array::len((SELECT VALUE id FROM migration:moment_word_tags)) = 0 {
-    DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE $value;
-    UPDATE task SET tags = tags.filter(|$t| $t.name NOT IN ['moment', 'start', 'progress', 'end'])
-      WHERE array::all(tags ?? [], |$t| type::is_record($t))
-        AND array::any(tags ?? [], |$t| $t.name IN ['moment', 'start', 'progress', 'end']);
-    DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE time::now();
-    UPSERT migration:moment_word_tags SET ran_at = time::now();
-  };
-  -- The moment fold leaves the word tags' rows behind with nothing pointing at them, and
-  -- tag-alias still answers for them (msg t2m71whzvv5lzd9iee79). Delete those no task, context,
-  -- topic or skill row references. Only these words: an unreferenced tag elsewhere may be one the
-  -- user described or aliased on purpose (the seeded 'ui', 'vcs', 'test').
-  LET $tag_refs = array::flatten([
-    (SELECT VALUE tags FROM task), (SELECT VALUE tags FROM context),
-    (SELECT VALUE tags FROM topic), (SELECT VALUE tags ?? [] FROM skill)]);
-  DELETE tag WHERE name IN ['moment', 'start', 'progress', 'end'] AND id NOTINSIDE array::flatten($tag_refs);
 
   -- The tag aliases topics.ts once hardcoded, seeded ONCE as data: after that the
   -- tag-alias page owns them, and an alias the user removed must stay removed on the next apply.
@@ -1777,93 +1686,11 @@ const SCHEMA_DDL = `
 const SCHEMA_DDL_HASH = createHash('sha256').update(SCHEMA_DDL).digest('hex');
 
 /**
- * The WRITE half: two marker-guarded one-time backfills and five table-wide repair passes over
- * `task`. Run ONLY when `schemaRepairsPending` says a row still needs one of them — the passes
+ * The WRITE half: table-wide repair passes over `task`. Run ONLY when `schemaRepairsPending` says a row still needs one of them — the passes
  * themselves are unchanged, and each is still idempotent on its own, which is what makes running
  * them again (after a probe that cannot be perfectly certain) safe.
  */
 const SCHEMA_REPAIRS = `
-  -- Task rows from before tags were record<tag> links still hold names: each becomes the tag's id
-  -- (fn::tag_refs, in SCHEMA_DDL), the twin of the context/topic/skill pass there. updated_at is
-  -- held for the pass — a format change is not an edit, and validation and finished-task order
-  -- read it. FIRST among the task passes: until a row converts, any write to it fails the
-  -- record<tag> type. Idempotent: the WHERE matches only rows still holding a name.
-  DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE $value;
-  UPDATE task SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
-  DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE time::now();
-
-  -- One-time backfill for rows created before the lifecycle fields existed: any message a task
-  -- already links was, by definition, triaged when it was linked. Runs at most ONCE, guarded by
-  -- the marker below — this file is re-applied on EVERY process start, and re-running it undid
-  -- every retriage: the retriage page keeps a message's task links on purpose, so "linked" stops
-  -- being proof of "triaged" the moment a human reopens one. Also skipped when any message already
-  -- carries processed_at, which means the DB post-dates the lifecycle and has nothing to
-  -- backfill (that is what marks pre-existing DBs, where this ran unguarded, as done).
-  -- addressed_at is deliberately NOT backfilled — fulfillment is an explicit judgment, never
-  -- inferred (spec: message lifecycle, gate 2).
-  LET $backfill_done =
-    array::len((SELECT VALUE id FROM migration:linked_processed_backfill)) > 0
-    OR array::len((SELECT VALUE id FROM message WHERE processed_at != NONE LIMIT 1)) > 0;
-  LET $linked_messages = IF $backfill_done { [] } ELSE {
-    array::distinct(array::flatten((SELECT VALUE messages FROM task WHERE messages != NONE)))
-  };
-  UPDATE message SET processed_at = time::now()
-    WHERE processed_at = NONE AND id IN $linked_messages;
-  UPSERT migration:linked_processed_backfill SET ran_at = time::now();
-
-  -- One-time migration of the LEGACY question path: 'question'-state tasks (both the parked
-  -- work task and the separate 'capture type:question' rows) become open tasks carrying the
-  -- decision as an embedded question ON THEMSELVES. Nothing is lost — ask/verify/summary/answer
-  -- all survive; a recorded answer stays recorded (task opens, decision is context). Idempotent:
-  -- the WHERE filters to rows still in the legacy state. No legacy path remains — 'question' is
-  -- gone from the state ASSERT above, so any row still holding it is migrated here on every
-  -- startup until none exist. APPENDS (never assigns): a legacy row that already carries an
-  -- embedded question keeps it — replacing the array would drop a decision that was already
-  -- parked on the task, which is the exact loss this whole migration exists to prevent.
-  UPDATE task SET
-    questions = array::concat($this.questions ?? [], [
-      { ask: $this.title, verify: $this.verify, summary: $this.summary, answer: $this.answer }
-    ]),
-    answer = NONE,
-    state = 'open'
-  WHERE state = 'question';
-
-  -- Backfill of TaskQuestion.id: every question written before ids existed (including the one
-  -- the legacy migration directly above may have just appended, which is why this runs AFTER
-  -- it) gets a stable handle. Runs on every startup, unguarded, because it is IDEMPOTENT by
-  -- construction rather than by a migration marker: the |$q| body rewrites ONLY questions whose
-  -- id is missing or empty and returns every other one untouched, so an id the user has already
-  -- been shown is never regenerated. Same format as newQuestionId() in this file.
-  UPDATE task SET questions = array::map(questions ?? [], |$q| {
-    IF $q.id = NONE OR $q.id = '' {
-      object::from_entries(array::concat(object::entries($q), [
-        ['id', string::concat('q', string::lowercase(rand::string(6)))]
-      ]))
-    } ELSE {
-      $q
-    }
-  }) WHERE array::len(questions ?? []) > 0;
-    -- (questions ?? []) on BOTH sides, never a questions != NONE filter: rows written before
-    -- the field existed carry NONE, the live tracker is full of them, and array::map(NONE) is a
-    -- hard error that aborts the WHOLE schema batch — i.e. every CLI invocation — instead of
-    -- skipping the row. Measured against the live DB (1844 tasks, most carrying no questions).
-
-  -- One-time migration of the LEGACY 'flagged' state: never a value in TaskState or the ASSERT
-  -- above, it was written into the live tracker before the enum was enforced (same predates-the-
-  -- ASSERT situation the legacy 'question' migration above handles). There is no structure to
-  -- carry forward — unlike a question, a flagged row holds no separate decision to preserve — so
-  -- it lands on the terminal state closest to "no further work needed": archived. Idempotent:
-  -- the WHERE filters to rows still in the legacy state, so re-running never re-touches an
-  -- already-migrated row.
-  UPDATE task SET state = 'archived', started_at = NONE WHERE state = 'flagged';
-
-  -- Flat tags on tasks, the twin of the topic migration in SCHEMA_DDL: a task still carrying
-  -- 'mobile-app/ui' gets 'mobile-app' and 'ui', the tags its guidance now sits under.
-  -- Lane and moment tags stay. Idempotent: the WHERE matches only tasks still holding a slashed tag.
-  UPDATE task SET tags = fn::tag_refs(array::distinct(array::flatten((tags ?? []).map(|$t|
-      IF string::starts_with($t.name, 'lane/') OR string::starts_with($t.name, 'moment/') { [$t.name] } ELSE { string::split($t.name, '/').filter(|$p| $p != '') }))))
-    WHERE array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/') AND !string::starts_with($t.name, 'moment/'));
-
   -- Repair pass for task_questions_state (defined above), for rows the event cannot reach on its
   -- own: it re-derives on every WRITE, but a task nobody writes to keeps whatever wrong state a
   -- pre-fix clobber left on it. This sweeps those.
@@ -1912,17 +1739,6 @@ const SCHEMA_REPAIRS = `
     WHERE entered_at = NONE AND state IN ['open', 'in_progress', 'feedback', 'questions', 'validating']
       AND (state = 'in_progress' OR array::len(work_log ?? []) > 0);
 
-  -- Rename repair for the state formerly called 'clarify', now 'feedback' (see the state field
-  -- ASSERT above for why the old word was dropped rather than kept as an accepted alias). The
-  -- ASSERT no longer admits 'clarify', so a row left in it would fail its NEXT write rather than
-  -- silently persisting -- and, worse, would be invisible to every listing that enumerates the
-  -- known states. This moves them across.
-  --
-  -- UNGUARDED and markerless for the same reason as the two sweeps above: idempotent BY
-  -- CONSTRUCTION, because after the first run no row matches state = 'clarify' ever again --
-  -- nothing in the code can write that value back.
-  UPDATE task SET state = 'feedback' WHERE state = 'clarify';
-
   -- Repair pass for task_done_parent_reopens (defined above): rows done before the event existed
   -- while a child stayed live. Reopening each such parent re-fires the event on it, which reopens
   -- its own done parent in turn. Idempotent by construction like the sweeps above: the WHERE
@@ -1932,20 +1748,3 @@ const SCHEMA_REPAIRS = `
     SET state = 'open';
 `;
 
-/**
- * One-time backfill of the folder identity: every task written before the `creator` field existed
- * carries NONE (the whole monorepo tracker predates it). Stamp them with the tracker's own project
- * root ONCE — the same guarded idiom as the lifecycle backfills above — so existing tasks map to
- * the folder that owns them and become eligible for the same routing as new ones. Binds $root,
- * which is why it is a separate query; it is skipped entirely when the caller has no root (mem://
- * test DBs, where there is no project folder to bind to).
- */
-const CREATOR_BACKFILL = `LET $backfill_done =
-    array::len((SELECT VALUE id FROM migration:creator_backfill)) > 0
-    OR array::len((SELECT VALUE id FROM task WHERE creator != NONE LIMIT 1)) > 0;
-  IF $backfill_done {
-    UPSERT migration:creator_backfill SET ran_at = time::now();
-  } ELSE {
-    UPDATE task SET creator = $root WHERE creator = NONE;
-    UPSERT migration:creator_backfill SET ran_at = time::now();
-  }`;

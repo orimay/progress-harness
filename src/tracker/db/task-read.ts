@@ -55,7 +55,7 @@ interface TaskRows {
 
 /** `null` when no task has that id. */
 export async function readTask(db: Surreal, taskId: string): Promise<null | TaskRead> {
-  const id = new RecordId('task', taskId.replace(/^task:/, ''));
+  const id = new RecordId('task', taskId.replace(/^task:⟨?|⟩$/g, ''));
   const results = await db.query(TASK_QUERY, { id });
   const rows = results.find(r => r !== null && typeof r === 'object' && 'rows' in r) as TaskRows | undefined;
   if (!rows || !Array.isArray(rows.rows)) throw new Error('readTask: the query returned no task rows');

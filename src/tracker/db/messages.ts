@@ -1116,11 +1116,14 @@ export async function listRecentMessages(db: Surreal, limit: number): Promise<Me
   // The depth is interpolated, not bound: it is recursion SYNTAX, not a value, so `$depth` does
   // not parse there. `limit` is an integer floor'd below, so nothing else can reach the string.
   const depth = Math.floor(limit) - 1;
+  // `$walk` is its own LET because 4.0 cannot run `SELECT * FROM $head.id.{…}` ("IR entry point
+  // not implemented: ir_lower::pipe"); selecting from the walked ids keeps their order.
   const results = await db.query(
     `LET $head = (SELECT * FROM message WHERE array::len(<~(message FIELD prev)) = 0
                   ORDER BY created_at DESC, id DESC LIMIT 1)[0];
+     LET $walk = $head.id.{..${depth}+collect}(.prev);
      RETURN IF $head = NONE THEN []
-            ELSE array::reverse(array::concat([$head], (SELECT * FROM $head.id.{..${depth}+collect}(.prev)))) END;`,
+            ELSE array::reverse(array::concat([$head], (SELECT * FROM $walk))) END;`,
   );
   return (results[results.length - 1] ?? []) as MessageRecord[];
 }
