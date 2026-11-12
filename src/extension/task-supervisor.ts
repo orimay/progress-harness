@@ -861,7 +861,11 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         continue;
       }
       // Parallel switched off mid-run: drain — no new spawn until lanes in flight have landed, then one lane.
-      if (lanes > 1 && deps.projectDir && !parallelStatus(deps.projectDir).parallel) lanes = 1;
+      if (lanes > 1 && deps.projectDir && !parallelStatus(deps.projectDir).parallel) {
+        lanes = 1;
+        const why = parallelStatus(deps.projectDir).evidence;
+        deps.onState?.(state, `parallel lanes off, one lane in the real tree from now: ${why ?? 'hand-back failed'}`);
+      }
       // Every lane taken: a worker ending calls `drain` again.
       if (running.size >= lanes) return;
       if (Date.now() < heldUntil) return;
@@ -999,6 +1003,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       projectDir: deps.projectDir,
       wanted: lanes,
       tasks: [laneTaskOf(task, parent ?? undefined)],
+      // Wanted lanes but got one: say why in the log instead of silently using the real tree.
+      onFallback: (reason: string) => deps.onState?.(state, `parallel lanes unavailable, task runs in the real tree: ${reason}`),
       // Hand-back broke: parallel is switched off and the evidence goes into a task on the board.
       fileRepairTask,
       // A red rerun, or the review marking one task incompatible: only that task goes back to work.
@@ -1156,10 +1162,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       started = true;
       stopped = false;
       lanes = 1;
+      let fallback = '';
       if (deps.projectDir) {
         checkDeadWeave(deps.projectDir, fileRepairTask);
         const cap = laneCapacity(deps.projectDir, deps.lanes ?? 1);
         lanes = cap.lanes;
+        if ((deps.lanes ?? 1) > 1 && lanes <= 1)
+          fallback = ` — parallel lanes unavailable, tasks run in the real tree: ${cap.failure ?? 'lane capacity is 1'}`;
         if (cap.failure === undefined && cap.setupCostMs !== undefined)
           recordSetupCost(deps.projectDir, cap.setupCostMs);
         // A killed lane's space is kept for its task while that task is still live (recipe `reuse`).
@@ -1171,7 +1180,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
           .catch(() => new Set<string>())
           .then(live => cleanOrphanSpaces(dir, id => live.has(id)));
       }
-      setState(TaskState.idle, 'task supervisor started');
+      setState(TaskState.idle, `task supervisor started${fallback}`);
       attachAndSelect();
     },
     retry: () => {

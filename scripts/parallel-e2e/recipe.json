@@ -1,7 +1,7 @@
 {
   "setup": "cd \"$GUIDE_SOURCE\" && { [ -d .git ] || { git init -q && git add -A && git -c user.email=lane@local -c user.name=lane commit -qm base; }; } && git clone -q \"$GUIDE_SOURCE\" \"$GUIDE_SPACE\"",
   "teardown": "rm -rf \"$GUIDE_SPACE\" \"$GUIDE_SPACE.patch\"",
-  "contribute": "cd \"$GUIDE_SPACE\" && git add -A && git diff --cached --binary HEAD > \"$GUIDE_SPACE.patch\" && cd \"$GUIDE_SOURCE\" && git apply --index \"$GUIDE_SPACE.patch\" && git -c user.email=lane@local -c user.name=lane commit -q --allow-empty -m landed && mkdir -p \"$GUIDE_SOURCE/.guide\" && echo landed >> \"$GUIDE_SOURCE/.guide/landed.log\"",
+  "contribute": "cd \"$GUIDE_SPACE\" && git add -A && git diff --cached --binary HEAD > \"$GUIDE_SPACE.patch\" && cd \"$GUIDE_SOURCE\" && git apply --index --allow-empty \"$GUIDE_SPACE.patch\" && git -c user.email=lane@local -c user.name=lane commit -q --allow-empty -m landed && mkdir -p \"$GUIDE_SOURCE/.guide\" && echo landed >> \"$GUIDE_SOURCE/.guide/landed.log\"",
   "conflict": "cd \"$GUIDE_SPACE\" && git add -A && git diff --cached --binary HEAD > \"$GUIDE_SPACE.patch\" && cd \"$GUIDE_SOURCE\" && git apply --check \"$GUIDE_SPACE.patch\" 2>&1 | sed -n -e 's/^error: patch failed: \\([^:]*\\):.*/\\1/p' -e 's/^error: \\([^:]*\\): .*/\\1/p' | sort -u",
   "rerun": "cd \"$GUIDE_SPACE\" && sh ./check.sh"
 }

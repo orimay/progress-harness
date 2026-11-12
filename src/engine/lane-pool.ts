@@ -97,6 +97,8 @@ export interface RunLanesOptions {
   projectDir: string;
   wanted: number;
   tasks: LaneTask[];
+  /** More than one lane wanted but self-test gave one: called with the reason before running in the real tree. */
+  onFallback?: (reason: string) => void;
   spawn: (task: LaneTask, cwd: string) => Promise<void>;
   /** Runs per task before a conflict is given up on and reported (default 2). */
   maxAttempts?: number;
@@ -243,7 +245,8 @@ export function overlaps(a: LaneTask, b: LaneTask): boolean {
 export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   // A weave that died mid-hand-back (any process, any time) is caught before this batch lands.
   checkDeadWeave(opts.projectDir, opts.fileRepairTask);
-  const { lanes } = laneCapacity(opts.projectDir, opts.wanted);
+  const { lanes, failure } = laneCapacity(opts.projectDir, opts.wanted);
+  if (opts.wanted > 1 && lanes <= 1) opts.onFallback?.(failure ?? 'lane capacity is 1');
   const recipe = lanes > 1 ? loadRecipe(opts.projectDir) : undefined;
   const isolated = typeof recipe === 'object' ? recipe : undefined;
   const queue = [...opts.tasks];

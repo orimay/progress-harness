@@ -105,7 +105,7 @@ async function run(dir: string, work: Work[], during?: () => void) {
     // The worker: a real process editing its own cwd, slowly.
     await sh(
       'sh',
-      ['-c', `printf '%s' "$1" > "$2"; sleep "$3"`, 'w', w.text, w.file, String(w.ms / 1000)],
+      ['-c', `[ -z "$1" ] || printf '%s' "$1" > "$2"; sleep "$3"`, 'w', w.text, w.file, String(w.ms / 1000)],
       { cwd },
     );
     spans.set(w.text, { start, end: Date.now(), cwd: cwd!, sourceAtStart });
@@ -183,6 +183,27 @@ describe('parallel lanes end to end, real recipe', () => {
     const b = r.spans.get('from B\n');
     rmSync(dir, { recursive: true, force: true });
     expect(b?.sourceAtStart).toBe('from A\n');
+  });
+
+  it('three tasks in a row each run in a space and land through the hand-back', async () => {
+    const dir = project();
+    const r = await run(dir, [
+      { file: 'a.txt', text: 'one\n', ms: 100 },
+      // A task that changes no file (its work lives in the tracker) still hands back cleanly.
+      { file: 'b.txt', text: '', ms: 100, blockedBy: 0 },
+      { file: 'a.txt', text: 'three\n', ms: 100, blockedBy: 1 },
+    ]);
+    const landed = landedCount(dir);
+    const cwds = [...r.spans.values()].map(s => s.cwd);
+    const authors = (await sh('git', ['log', '--format=%an'], { cwd: dir })).stdout.trim().split('\n');
+    const parallel = parallelStatus(dir).parallel;
+    rmSync(dir, { recursive: true, force: true });
+    expect(parallel).toBe(true);
+    expect(cwds).toHaveLength(3);
+    expect(cwds.filter(c => c === dir)).toEqual([]);
+    expect(landed).toBe(3);
+    // Every commit is the recipe's own: no worker committed in the source.
+    expect(new Set(authors)).toEqual(new Set(['lane']));
   });
 
   it('(5) a lane change meeting an edit the user made outside the harness becomes a question linked to that task', async () => {

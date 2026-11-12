@@ -98,6 +98,12 @@ export function selfTest(
         return { ok: false, failure: 'setup did not bring the source file into the space' };
     }
     const setupCostMs = costs.reduce((s, c) => s + c, 0) / costs.length;
+    // A task may change nothing; handing back an untouched space must succeed and leave the source alone.
+    const c0 = runStep(recipe.contribute, a, source);
+    if (!c0.ok)
+      return { ok: false, setupCostMs, failure: `contribute failed on a space with no change: ${c0.out.trim()}` };
+    if (read(join(source, file)) !== 'base\n')
+      return { ok: false, setupCostMs, failure: 'contribute of a space with no change altered the source' };
     writeFileSync(join(a, file), 'from a\n');
     writeFileSync(join(b, file), 'from b\n');
     const ca = runStep(recipe.contribute, a, source);

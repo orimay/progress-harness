@@ -77,6 +77,18 @@ describe('laneCapacity', () => {
     expect(r.lanes).toBe(1);
   });
 
+  it('recipe whose contribute refuses a space with no change reports exactly 1 lane', () => {
+    const r = laneCapacity(
+      project({
+        ...MERGING,
+        contribute: `cd "$GUIDE_SPACE" && cmp -s probe.txt "$GUIDE_SPACE.base/probe.txt" && exit 1; ${MERGING.contribute}`,
+      }),
+      4,
+    );
+    expect(r.lanes).toBe(1);
+    expect(r.failure).toMatch(/no change/);
+  });
+
   it('copy-only recipe fails self-test: overlapping change is not caught', () => {
     const r = laneCapacity(project(COPY_ONLY), 4);
     expect(r.lanes).toBe(1);

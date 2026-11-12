@@ -2023,6 +2023,26 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     expect(log.maxLive).toBe(1);
   });
 
+  it('failing recipe with lanes 2: the fallback reason reaches onState', async () => {
+    const dir = project({ ...PASSING, setup: 'echo boom-setup >&2; exit 3' });
+    await insertTask(db, { title: 'lane task f', summary: 'lf', tags: ['area-a'] }, NO_EMBED);
+    const rec = laneRecorder();
+    const details: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      projectDir: dir,
+      lanes: 2,
+      onState: (_s, d) => details.push(d),
+    });
+    sup.start();
+    await until(() => rec.log.cwds.size === 1 && sup.state() === TaskState.idle, 10_000);
+    await sup.stop();
+    rmSync(dir, { recursive: true, force: true });
+    expect([...rec.log.cwds.values()]).toEqual([dir]);
+    expect(details.some(d => /real tree/.test(d) && /setup failed/.test(d))).toBe(true);
+  });
+
   it('no recipe: one lane, in the real tree', async () => {
     const dir = project();
     const log = await run(dir, [['area-a'], ['area-b']]);
