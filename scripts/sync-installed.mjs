@@ -25,7 +25,7 @@
  * installed tree kept surrealdb 2.0.8 after the project moved to 2.2.2 for SurrealDB 4.0, every
  * readiness probe failed against the 4.0 daemon, and the wedge check SIGTERMed healthy daemons.
  */
-import { cpSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -81,7 +81,7 @@ function linkDep(name) {
   } catch {
     // nothing there yet
   }
-  symlinkSync(src, dest, 'dir');
+  symlinkSync(realpathSync(src), dest, 'dir');
 }
 
 for (const name of ['@huggingface/transformers', 'surrealdb', 'typebox']) linkDep(name);
