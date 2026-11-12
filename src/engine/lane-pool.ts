@@ -14,9 +14,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addLaneQuestion } from '../tracker/db/lane-questions.ts';
@@ -193,9 +195,47 @@ interface SpaceOwner {
   task?: string;
 }
 
-/** Lane spaces of `projectDir` whose owning process is gone. */
+/**
+ * Real paths every live process has as its cwd, or null when they cannot be read. The owner pid
+ * is the extension host; a worker outlives a host reload, so a dead owner alone does not make a
+ * space dead.
+ */
+function liveCwds(): string[] | null {
+  try {
+    const out = execFileSync('lsof', ['-a', '-d', 'cwd', '-Fn'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return out
+      .split('\n')
+      .filter(l => l.startsWith('n'))
+      .map(l => l.slice(1));
+  } catch (e) {
+    // lsof exits 1 when some processes are unreadable but still prints the rest.
+    const out = (e as { stdout?: string }).stdout;
+    if (!out) return null;
+    return out
+      .split('\n')
+      .filter(l => l.startsWith('n'))
+      .map(l => l.slice(1));
+  }
+}
+
+/** Lane spaces of `projectDir` whose owning process is gone and that no live process works in. */
 function deadSpaces(projectDir: string): { root: string; owner: SpaceOwner }[] {
   const out: { root: string; owner: SpaceOwner }[] = [];
+  const cwds = liveCwds();
+  if (!cwds) return out;
+  const inUse = (root: string): boolean => {
+    let real: string;
+    try {
+      real = realpathSync(root);
+    } catch {
+      return false;
+    }
+    return cwds.some(c => c === real || c.startsWith(`${real}/`));
+  };
   for (const name of readdirSync(tmpdir())) {
     if (!name.startsWith(LANE_PREFIX)) continue;
     const root = join(tmpdir(), name);
@@ -205,7 +245,7 @@ function deadSpaces(projectDir: string): { root: string; owner: SpaceOwner }[] {
     } catch {
       continue;
     }
-    if (owner.project === projectDir && typeof owner.pid === 'number' && !alive(owner.pid))
+    if (owner.project === projectDir && typeof owner.pid === 'number' && !alive(owner.pid) && !inUse(root))
       out.push({ root, owner });
   }
   return out;

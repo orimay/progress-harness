@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { RECIPE_PATH } from './isolation-recipe.ts';
 import { cleanOrphanSpaces, type LaneTask, runLanes } from './lane-pool.ts';
@@ -232,6 +233,31 @@ describe('a killed lane space is reused when its task resumes', () => {
       keepSpaceOnError: true,
       ownerPid: 2 ** 22 + 7,
     }).catch(() => undefined);
+    expect(cleanOrphanSpaces(dir, () => false)).toHaveLength(1);
+  });
+
+  it('a live process keeps its lane space even when the space owner is gone', async () => {
+    const dir = project({ ...PASSING, reuse: 'true' });
+    let space = '';
+    await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: [{ id: 'live', tags: ['x'] }],
+      spawn: async (_t, cwd) => {
+        space = cwd;
+        throw new Error('host gone');
+      },
+      keepSpaceOnError: true,
+      ownerPid: 2 ** 22 + 9,
+    }).catch(() => undefined);
+    const worker = spawn('sleep', ['30'], { cwd: space, stdio: 'ignore' });
+    try {
+      expect(cleanOrphanSpaces(dir, () => false)).toEqual([]);
+      expect(existsSync(space)).toBe(true);
+    } finally {
+      worker.kill();
+    }
+    await new Promise(r => worker.once('exit', r));
     expect(cleanOrphanSpaces(dir, () => false)).toHaveLength(1);
   });
 });
