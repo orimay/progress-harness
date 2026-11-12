@@ -18,7 +18,7 @@
     "postinstall": "node scripts/link-node.mjs",
     "smoke": "node scripts/activation-smoke.mjs",
     "package": "npm run build && vsce package",
-    "e2e": "env -u ELECTRON_RUN_AS_NODE playwright test -c e2e/playwright.config.ts"
+    "e2e": "env -u ELECTRON_RUN_AS_NODE playwright test -c e2e/playwright.config.ts > node_modules/.e2e-run.log 2>&1; s=$?; tail -n 12 node_modules/.e2e-run.log; echo \"full log: node_modules/.e2e-run.log\"; exit $s"
   },
   "dependencies": {
     "@huggingface/transformers": "3.8.1",
