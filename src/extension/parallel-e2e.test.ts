@@ -29,6 +29,7 @@ import { slow } from '../test-scale.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import { insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
 import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
+import { SEED } from '../tracker/recipes/seed.ts';
 
 const sh = promisify(execFile);
 const RECIPE: IsolationRecipe = JSON.parse(
@@ -195,7 +196,7 @@ describe('parallel lanes end to end, real recipe', () => {
     ]);
     const landed = landedCount(dir);
     const cwds = [...r.spans.values()].map(s => s.cwd);
-    const authors = (await sh('git', ['log', '--format=%an'], { cwd: dir })).stdout.trim().split('\n');
+    const authors = (await sh(SEED.vcs.name, ['log', '--format=%an'], { cwd: dir })).stdout.trim().split('\n');
     const parallel = parallelStatus(dir).parallel;
     rmSync(dir, { recursive: true, force: true });
     expect(parallel).toBe(true);
