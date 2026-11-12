@@ -26,6 +26,9 @@ import { basename } from 'node:path';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { appendLogLine } from './log-file.ts';
 
+/** Package root, from this module's own stack frame (dir before /src/ or /dist/): own frames live under it, whatever the folder is called. */
+const OWN_ROOT = /(?:file:\/\/)?(\/[^\s():]*?)\/(?:src|dist)\//.exec(new Error().stack ?? '')?.[1] ?? '';
+
 let origin: null | number = null;
 let done = false;
 const loop = monitorEventLoopDelay({ resolution: 20 });
@@ -203,7 +206,7 @@ function blockSummary(block: typeof longest, profile: CpuProfile | null): string
     let name = '';
     for (let n: number | undefined = id; n !== undefined; n = parent.get(n)) {
       const { url, functionName } = byId.get(n)!.callFrame;
-      if (!url.includes('progress-harness') || url.includes('node_modules')) continue;
+      if (!OWN_ROOT || !url.replace(/^file:\/\//, '').startsWith(`${OWN_ROOT}/`) || url.includes('node_modules')) continue;
       name = name ? `${name} ← ${label(n)}` : label(n);
       // `low-priority.ts` wraps every exec, so "execFileSync 111 ms" alone does not say who ran it
       // (harness.log, 2026-10-13): name the caller too.
