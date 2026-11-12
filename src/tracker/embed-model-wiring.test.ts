@@ -61,7 +61,7 @@ describe('the model stays out of the bundle and off the startup path', () => {
   it('links the dependency into the installed extension', () => {
     // The bundle resolves an external by walking up from the installed folder, which otherwise
     // carries only surrealdb + typebox — so the link is what makes `external` resolvable at all.
-    expect(read('scripts', 'sync-installed.mjs')).toContain("linkDep('@huggingface/transformers')");
+    expect(read('scripts', 'sync-installed.mjs')).toMatch(/for \(const name of \[[^\]]*'@huggingface\/transformers'[^\]]*\]\) linkDep\(name\)/);
     expect(read('package.json')).toContain('"@huggingface/transformers"');
   });
 
