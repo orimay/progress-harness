@@ -16,11 +16,11 @@ describe('the extension runs task lanes in recipe spaces', () => {
     const start = host.slice(host.indexOf('function startTaskSupervisor'));
     const call = start.slice(0, start.indexOf('spawn:'));
     expect(call).toMatch(/projectDir: s\.root,/);
-    expect(call).toMatch(/lanes: vscode\.workspace\.getConfiguration\('progressHarness'\)\.get<number>\('taskLanes', 1\)/);
+    expect(call).toMatch(/lanes: \(\) => vscode\.workspace\.getConfiguration\('progressHarness'\)\.get<number>\('taskLanes', 4\)/);
   });
 
-  it('defaults the lane setting to one', () => {
-    expect(manifest.contributes.configuration.properties['progressHarness.taskLanes'].default).toBe(1);
+  it('defaults the lane setting to four', () => {
+    expect(manifest.contributes.configuration.properties['progressHarness.taskLanes'].default).toBe(4);
   });
 
   it('starts the worker in the space it was handed, the real tree otherwise', () => {
