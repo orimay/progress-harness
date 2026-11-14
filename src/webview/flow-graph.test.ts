@@ -540,6 +540,14 @@ describe('stop counts match the tasks listed', () => {
     expect(at('toValidate').tasks.map(t => t.id)).toEqual(['v1', 'v3']);
   });
 
+  it('with lanes on, an in-progress row no lane holds waits at Ready', () => {
+    const tasks = [task({ id: 'x', state: 'in_progress' })];
+    const lane = { ...EMPTY_BOARD.lane, parallel: { on: true, lanes: 3, taskLanes: [], weave: { queue: [], held: [] } } };
+    const nodes = flowNodes(boardWith({ tasks, lane, counts: { ...EMPTY_BOARD.counts, active: 1 } }), WIDE);
+    expect(nodes.find(n => n.id === 'active')?.data.count).toBe(0);
+    expect(nodes.find(n => n.id === 'open')?.data.tasks.map(t => t.id)).toEqual(['x']);
+  });
+
   it('keeps every in-progress task a live task worker names (parallel lanes)', () => {
     const tasks = ['a', 'b', 'c'].map(id => task({ id, state: 'in_progress' }));
     const agents = ['a', 'b', 'c'].map(id => ({ name: id, role: 'task', alive: true, taskId: id })) as never;

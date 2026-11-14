@@ -603,13 +603,20 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
  * The stop holds the task a live task worker names; with no such claim, the first one. Every other
  * `in_progress` row is held by nobody, so it stands at Ready: the lane resumes it from there.
  */
-function placeTasks(tasks: readonly BoardTask[], agents: readonly BoardAgent[]): BoardTask[] {
+function placeTasks(
+  tasks: readonly BoardTask[],
+  agents: readonly BoardAgent[],
+  lanes?: { taskId: string }[],
+): BoardTask[] {
   // PARALLEL LANES (USER, 2026-11-14: "1 being worked on" with three workers): every row a live task
   // worker names stays; the first unclaimed one stays only when no worker claims any.
   const claimed = new Set(agents.filter(a => a.alive && a.role === 'task' && a.taskId).map(a => a.taskId));
+  for (const l of lanes ?? []) claimed.add(l.taskId);
   const working = tasks.filter(t => stopOfTask(t) === 'active');
   const keep = new Set(working.filter(t => claimed.has(t.id)));
-  if (keep.size === 0 && working[0]) keep.add(working[0]);
+  // With lanes on, Being worked on is the sum of the busy lanes (USER, 2026-11-14: "1 working on"
+  // over three idle lanes) — a row no lane holds waits at Ready. One lane keeps the old fallback.
+  if (!lanes && keep.size === 0 && working[0]) keep.add(working[0]);
   return tasks.map(t =>
     stopOfTask(t) === 'active' && !keep.has(t) ? { ...t, state: 'open', stateRaw: 'open', ready: true } : t,
   );
@@ -623,7 +630,8 @@ function splitChecks(placed: readonly BoardTask[], agents: readonly BoardAgent[]
 }
 
 export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
-  const placed = placeTasks(snapshot.tasks ?? [], snapshot.agents ?? []);
+  const par = snapshot.lane?.parallel;
+  const placed = placeTasks(snapshot.tasks ?? [], snapshot.agents ?? [], par?.on ? par.taskLanes : undefined);
   const triageWorkers = (snapshot.agents ?? []).filter(a => a.alive && a.role === 'triage').length;
   const checks = splitChecks(placed, snapshot.agents ?? []);
   const weave = snapshot.lane?.parallel?.weave;

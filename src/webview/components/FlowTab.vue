@@ -235,9 +235,9 @@
   onActivated(() => void nextTick(measureBody));
   onBeforeUnmount(() => window.removeEventListener('resize', measureBody));
 
-  // With lanes on, "Being worked on" counts the tasks running in parallel, not the tracker's checkouts.
+  // With lanes on, "Being worked on" is the sum of the busy lanes, nothing else (USER, 2026-11-14).
   const countText = (data: FlowNodeData) => {
-    if (data.stop.key === 'active' && parallel.value) return String(Math.max(parallel.value.busy, data.count ?? 0));
+    if (data.stop.key === 'active' && parallel.value) return String(parallel.value.busy);
     return data.count === null ? '—' : String(data.count);
   };
   const nodeTitle = (data: FlowNodeData) =>
