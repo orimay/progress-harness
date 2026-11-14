@@ -84,6 +84,8 @@ describe('the counts, one figure at a time', () => {
         'toValidate',
         'triaging',
         'validating',
+        // The weave lane's queue, from the lane state (2026-11-14).
+        'weaving',
         'unprocessed',
       ].sort(),
     );

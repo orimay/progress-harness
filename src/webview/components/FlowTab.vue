@@ -61,7 +61,7 @@
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
   /**
    * PARALLEL LANES LIVE INSIDE "BEING WORKED ON" (USER, 2026-11-14): one chip per open lane (its
-   * task, or idle) and the weaver chip they land through. Null when parallel is off.
+   * task, or idle). The weaver is its own stop, Landing, after the check. Null when parallel is off.
    */
   const parallel = computed(() => {
     const p = props.snapshot.lane?.parallel;
@@ -78,7 +78,6 @@
     return {
       busy: busy.length,
       lanes: Array.from({ length: slots }, (_, i) => ({ slot: i + 1, ...busy[i] })),
-      weave: p.weave,
     };
   });
   const edges = computed(() => flowEdges(props.snapshot, layout.value));
@@ -119,22 +118,19 @@
   });
   /** A lane chip's hover: the "Being worked on" panel narrowed to that lane's task(s). */
   const laneHover = (id: string): FlowNodeData | null => {
-    const m = /^lane:(\d+|weave)$/.exec(id);
+    const m = /^lane:(\d+)$/.exec(id);
     const p = parallel.value;
     const data = nodes.value.find(n => n.id === 'active')?.data;
     if (!m || !p || !data) return null;
-    const ids =
-      m[1] === 'weave'
-        ? [p.weave.current?.taskId, ...p.weave.queue].filter((x): x is string => !!x)
-        : [p.lanes[Number(m[1]) - 1]?.taskId].filter((x): x is string => !!x);
-    const label = m[1] === 'weave' ? 'Weave lane' : `Task lane ${m[1]}`;
+    const ids = [p.lanes[Number(m[1]) - 1]?.taskId].filter((x): x is string => !!x);
+    const label = `Task lane ${m[1]}`;
     return {
       ...data,
       stop: { ...data.stop, label },
       tasks: (props.snapshot.tasks ?? []).filter(t => ids.includes(t.id)),
     };
   };
-  const onLaneEnter = (key: number | string, e: MouseEvent) => {
+  const onLaneEnter = (key: number, e: MouseEvent) => {
     e.stopPropagation();
     hover.enter({ id: `lane:${key}`, rect: (e.currentTarget as HTMLElement).getBoundingClientRect() });
   };
@@ -460,17 +456,6 @@ data-stop-card
                     >
                       {{ l.summary ?? l.taskId ?? 'idle' }}
                     </div>
-                  </div>
-                  <div
-                    class="mt-1 truncate rounded border border-violet-600 px-1 text-[10px] leading-4 text-zinc-200"
-                    :aria-label="`Weave lane: ${parallel.weave.current?.taskId ?? 'idle'}; queue ${parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'empty'}`"
-                    @mouseenter="onLaneEnter('weave', $event)"
-                    @mouseleave="onLaneLeave(id, $event)"
-                  >
-                    ⤵ weaver: {{ parallel.weave.current ? parallel.weave.current.taskId : 'idle' }}<span
-                      v-if="parallel.weave.queue.length"
-                      class="text-zinc-400"
-                    > · {{ parallel.weave.queue.length }} queued</span>
                   </div>
                 </template>
                 <div

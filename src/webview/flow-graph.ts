@@ -65,7 +65,7 @@ export interface FlowStop {
  * `toValidate` is no tracker count: it is the `validating` rows no live validator holds — the
  * check's queue, as Ready to work is the task lane's (USER, 2026-11-14).
  */
-export type FlowStopKey = keyof BoardCounts | 'toValidate';
+export type FlowStopKey = keyof BoardCounts | 'toValidate' | 'weaving';
 
 export const FLOW_STOPS: FlowStop[] = [
   {
@@ -160,6 +160,17 @@ export const FLOW_STOPS: FlowStop[] = [
     holds: 'tasks',
   },
   {
+    key: 'weaving',
+    label: 'Landing',
+    hint: 'passed, the weaver merges it',
+    title:
+      'Tasks whose check passed in their lane\'s own copy of the project, waiting for the weave lane to land the change in the real tree one at a time. A conflicting change is resolved and reviewed first. With one task lane nothing waits here.',
+    tone: 'active',
+    step: 5,
+    branch: 0,
+    holds: 'tasks',
+  },
+  {
     key: 'doneSession',
     label: 'Finished here',
     hint: 'since this window opened',
@@ -167,7 +178,7 @@ export const FLOW_STOPS: FlowStop[] = [
       'Tasks the tracker recorded as finished while this window has been open — the same stretch of time the activity feed covers. It starts again at 0 on a reload or a folder switch: it is a sign of progress, not a total.',
     tone: 'done',
     step: 5,
-    branch: 0,
+    branch: 1,
     holds: 'tasks',
   },
 ];
@@ -244,9 +255,15 @@ export const FLOW_LINKS: FlowLink[] = [
   },
   {
     from: 'validating',
-    to: 'doneSession',
+    to: 'weaving',
     label: 'check passes',
-    title: 'The check held, and the task is finished for good.',
+    title: 'The check held in the lane\'s own copy; the change goes to the weave lane to be landed.',
+  },
+  {
+    from: 'weaving',
+    to: 'doneSession',
+    label: 'landed',
+    title: 'The weaver merged the change into the real tree, and the task is finished for good.',
   },
 ];
 
@@ -609,16 +626,24 @@ export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode
   const placed = placeTasks(snapshot.tasks ?? [], snapshot.agents ?? []);
   const triageWorkers = (snapshot.agents ?? []).filter(a => a.alive && a.role === 'triage').length;
   const checks = splitChecks(placed, snapshot.agents ?? []);
+  const weave = snapshot.lane?.parallel?.weave;
+  const weaveIds = weave ? [...(weave.current ? [weave.current.taskId] : []), ...weave.queue] : [];
   return FLOW_STOPS.map(stop => {
     const workers = workersAt(stop, snapshot.agents ?? []);
     const tasks =
-      stop.key === 'validating' || stop.key === 'toValidate'
+      stop.key === 'weaving'
+        ? (snapshot.tasks ?? []).filter(t => weaveIds.includes(t.id))
+        : stop.key === 'validating' || stop.key === 'toValidate'
         ? checks[stop.key]
         : stop.holds === 'tasks'
           ? tasksAtStop(placed, stop.key)
           : [];
     const count =
-      stop.key === 'validating' || stop.key === 'toValidate'
+      stop.key === 'weaving'
+        ? weave || countAt(snapshot.counts, 'validating') !== null
+          ? weaveIds.length
+          : null
+        : stop.key === 'validating' || stop.key === 'toValidate'
         ? checkCount(snapshot.counts, checks, stop.key)
         : stop.key === 'triaging'
         ? triagingCount(snapshot.counts, workers)

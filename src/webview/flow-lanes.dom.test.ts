@@ -51,7 +51,7 @@ const parallelBoard = (): BoardSnapshot => ({
 afterEach(cleanup);
 
 describe('flow shows parallel lanes', () => {
-  it('draws a chip per lane and the weaver inside Being worked on', async () => {
+  it('draws a chip per lane inside Being worked on, and the weaver as its own Landing stop', async () => {
     boardReady.value = true;
     render(FlowTab, { props: { snapshot: parallelBoard() } });
     await settle();
@@ -64,8 +64,9 @@ describe('flow shows parallel lanes', () => {
     // Inside "Being worked on", not cards of their own.
     const active = screen.getByLabelText(/^Being worked on:/);
     expect(active.contains(screen.getByLabelText('Task lane 1: a'))).toBe(true);
-    expect(active.contains(screen.getByLabelText(/^Weave lane: /))).toBe(true);
-    expect(screen.getByLabelText(/^Weave lane: /).getAttribute('aria-label')).toBe('Weave lane: w1; queue q1, q2');
+    // task -> validate -> weave: the weaver is a stop after Being checked, never inside the task card.
+    expect(screen.queryByLabelText(/^Weave lane: /)).toBeNull();
+    expect(screen.getByLabelText(/^Landing: 3/)).toBeTruthy();
   });
 
   // USER REPORT, 2026-11-14: "1 being worked on" over three idle chips — workers adopted after a

@@ -878,58 +878,6 @@
         v-for="l in lanes"
         :key="l.role"
       >
-      <!-- THE WEAVE LANE, a stage of its own between the task and validate lanes: every sub-lane's
-           change lands through it before its check runs (USER, 2026-11-14). -->
-      <div
-        v-if="l.role === 'validate' && parallel?.on"
-        :class="ui.lanes()"
-      >
-        <template v-if="parallel.on">
-          <div
-            data-weave-lane
-            :class="ui.lane()"
-          >
-            <div :class="ui.laneHead()">
-              <span
-                :class="ui.laneLabel()"
-                title="Lands each finished change into the project one at a time; resolves and reviews a conflicting one first."
-                >Weave lane</span
-              >
-            </div>
-            <div
-              data-weave="current"
-              :class="ui.does()"
-            >
-              <template v-if="parallel.weave.current"
-                >{{ parallel.weave.current.kind === 'resolution' ? 'Resolving conflict of' : 'Landing' }}
-                {{ parallel.weave.current.taskId }}</template
-              >
-              <template v-else>Nothing landing now</template>
-            </div>
-            <div
-              data-weave="queue"
-              :class="ui.does()"
-            >
-              Waiting to land:
-              {{ parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'queue empty' }}
-            </div>
-            <div
-              v-if="parallel.weave.held.length"
-              data-weave="held"
-              :class="ui.does()"
-            >
-              Held on your answer: {{ parallel.weave.held.join(', ') }}
-            </div>
-            <div
-              v-if="parallel.weave.question"
-              data-weave="question"
-              :class="ui.does()"
-            >
-              Question: {{ parallel.weave.question.ask }} ({{ parallel.weave.question.tasks.join(', ') }})
-            </div>
-          </div>
-        </template>
-      </div>
         <div
           :class="ui.lane()"
         >
@@ -1192,6 +1140,58 @@
             no worker running in this lane
           </div>
         </div>
+      <!-- THE WEAVE LANE, after the validate lane: a sub-lane's change is checked in its own space,
+           and only a passing one is landed in the real tree (task -> validate -> weave). -->
+      <div
+        v-if="l.role === 'validate' && parallel?.on"
+        :class="ui.lanes()"
+      >
+        <template v-if="parallel.on">
+          <div
+            data-weave-lane
+            :class="ui.lane()"
+          >
+            <div :class="ui.laneHead()">
+              <span
+                :class="ui.laneLabel()"
+                title="Lands each finished change into the project one at a time; resolves and reviews a conflicting one first."
+                >Weave lane</span
+              >
+            </div>
+            <div
+              data-weave="current"
+              :class="ui.does()"
+            >
+              <template v-if="parallel.weave.current"
+                >{{ parallel.weave.current.kind === 'resolution' ? 'Resolving conflict of' : 'Landing' }}
+                {{ parallel.weave.current.taskId }}</template
+              >
+              <template v-else>Nothing landing now</template>
+            </div>
+            <div
+              data-weave="queue"
+              :class="ui.does()"
+            >
+              Waiting to land:
+              {{ parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'queue empty' }}
+            </div>
+            <div
+              v-if="parallel.weave.held.length"
+              data-weave="held"
+              :class="ui.does()"
+            >
+              Held on your answer: {{ parallel.weave.held.join(', ') }}
+            </div>
+            <div
+              v-if="parallel.weave.question"
+              data-weave="question"
+              :class="ui.does()"
+            >
+              Question: {{ parallel.weave.question.ask }} ({{ parallel.weave.question.tasks.join(', ') }})
+            </div>
+          </div>
+        </template>
+      </div>
       </template>
     </div>
 

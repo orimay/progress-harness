@@ -86,6 +86,7 @@ describe('the stops', () => {
       parked: 2,
       toValidate: 1,
       validating: 0,
+      weaving: 0,
       doneSession: 4,
     });
   });
