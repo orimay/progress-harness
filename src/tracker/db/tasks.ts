@@ -1221,20 +1221,26 @@ function parentKey(task: TaskRecord): string {
  * `priorities` is omitted where precedence is irrelevant (plain sibling listings).
  */
 function sortSiblings(tasks: TaskRecord[], priorities?: Map<string, number>): TaskRecord[] {
-  return [...tasks].sort((a, b) => {
-    const pa = priorities?.get(a.id.toString());
-    const pb = priorities?.get(b.id.toString());
-    if (pa !== pb) {
-      if (pa === undefined) return 1;
-      if (pb === undefined) return -1;
-      return pa - pb;
-    }
-    if (Boolean(a.finding) !== Boolean(b.finding)) return a.finding ? -1 : 1;
-    if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
-    const createdDiff = msOf(a.created_at) - msOf(b.created_at);
-    if (createdDiff !== 0) return createdDiff;
-    return a.id.toString().localeCompare(b.id.toString());
+  // Keys are read ONCE per task, not per comparison: `id.toString()` runs surrealdb's escapeIdent,
+  // and the walk re-sorts every sibling list on every pick — measured 2026-11-14 at 9 s of a 30 s
+  // extension-host profile (escapeIdent 5.3 s, sortSiblings 3.6 s) on a 1212-row forest.
+  const keyed = tasks.map(task => {
+    const id = task.id.toString();
+    return { task, id, rank: priorities?.get(id), created: msOf(task.created_at) };
   });
+  keyed.sort((a, b) => {
+    if (a.rank !== b.rank) {
+      if (a.rank === undefined) return 1;
+      if (b.rank === undefined) return -1;
+      return a.rank - b.rank;
+    }
+    if (Boolean(a.task.finding) !== Boolean(b.task.finding)) return a.task.finding ? -1 : 1;
+    if (a.task.sort_order !== b.task.sort_order) return a.task.sort_order - b.task.sort_order;
+    const createdDiff = a.created - b.created;
+    if (createdDiff !== 0) return createdDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return keyed.map(k => k.task);
 }
 
 /**
