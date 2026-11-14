@@ -6250,6 +6250,8 @@ async function boundedPush(): Promise<void> {
  * The user's pause wins over both phases, because when it is on neither lane is attached at all.
  */
 /** Parallel lanes for the board: ON while the task supervisor runs more than one lane. */
+const bare = (id: string): string => shortTaskId(id) ?? id;
+
 function parallelView(s: FolderSession): ParallelView {
   const v = s.taskSupervisor?.parallelView();
   const impossible = parallelStatus(s.root).impossible;
@@ -6258,8 +6260,18 @@ function parallelView(s: FolderSession): ParallelView {
     ...(impossible && { impossible }),
     ...(v?.lanesWhy !== undefined && { lanesWhy: v.lanesWhy }),
     ...(v && { wanted: v.wanted, lanes: v.lanes }),
-    taskLanes: v?.taskLanes ?? [],
-    weave: v?.weave ?? { queue: [], held: [] },
+    // The supervisor keys by record id (`task:x`); the board, agents and tasks all use the bare id,
+    // and a mismatch left the flow's lane hover empty and doubled a lane in Right Now (2026-11-14).
+    taskLanes: (v?.taskLanes ?? []).map(l => ({ ...l, taskId: bare(l.taskId) })),
+    weave: v?.weave
+      ? {
+          ...v.weave,
+          queue: v.weave.queue.map(bare),
+          held: v.weave.held.map(bare),
+          ...(v.weave.current && { current: { ...v.weave.current, taskId: bare(v.weave.current.taskId) } }),
+          ...(v.weave.question && { question: { ...v.weave.question, tasks: v.weave.question.tasks.map(bare) } }),
+        }
+      : { queue: [], held: [] },
   };
 }
 

@@ -118,7 +118,6 @@
     return data ? { data, rect: h.rect } : null;
   });
   /** A lane chip's hover: the "Being worked on" panel narrowed to that lane's task(s). */
-  const sameTask = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
   const laneHover = (id: string): FlowNodeData | null => {
     const m = /^lane:(\d+|weave)$/.exec(id);
     const p = parallel.value;
@@ -132,7 +131,7 @@
     return {
       ...data,
       stop: { ...data.stop, label },
-      tasks: (props.snapshot.tasks ?? []).filter(t => ids.some(i => sameTask(t.id, i))),
+      tasks: (props.snapshot.tasks ?? []).filter(t => ids.includes(t.id)),
     };
   };
   const onLaneEnter = (key: number | string, e: MouseEvent) => {

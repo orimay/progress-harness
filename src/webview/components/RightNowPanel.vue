@@ -198,6 +198,8 @@
       // narrow for one line (the sidebar view, always) the chip takes a line of its own rather
       // than truncating to nothing. Reported 2026-09-19: the task was often simply not visible.
       worker: 'flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px] text-zinc-400',
+      subLanes: 'flex flex-col gap-1 border-l-2 border-sky-700/60 pl-2',
+      subLane: 'rounded border border-zinc-800 bg-zinc-900/40 px-2 py-1',
       dot: 'w-2 h-2 rounded-full shrink-0',
       workerName: 'font-mono text-zinc-300 shrink-0',
       // THE MEASURE GOES ON THE ROW'S PROSE, NOT ON THE ROW. `worker` is a flex line whose task
@@ -876,37 +878,12 @@
         v-for="l in lanes"
         :key="l.role"
       >
-      <!-- PARALLEL TASK LANES, between the task and validate lanes: the weaver lands a change before its check runs (USER, 2026-11-14). each running task lane with its task, then the weave lane that lands
-           their changes one at a time. OFF: the single lane above stands, plus why parallel is off
-           when an impossible-verdict holds. -->
+      <!-- THE WEAVE LANE, a stage of its own between the task and validate lanes: every sub-lane's
+           change lands through it before its check runs (USER, 2026-11-14). -->
       <div
-        v-if="l.role === 'validate' && (parallel?.on || parallel?.impossible || parallel?.lanesWhy)"
+        v-if="l.role === 'validate' && parallel?.on"
         :class="ui.lanes()"
       >
-        <div
-          data-parallel-mode
-          :class="ui.does()"
-        >
-          <template v-if="parallel.on">Parallel on: {{ taskSlots.filter(t => t.taskId).length }} of {{ taskSlots.length }} task lanes busy.</template>
-          <template v-else-if="parallel.impossible">Parallel off — it cannot work here: {{ parallel.impossible }}</template>
-          <template v-else>
-            <span data-lanes-why>One task lane — {{ parallel.lanesWhy }}.</span>
-          </template>
-          <label v-if="parallel.wanted !== undefined">
-            Task lanes
-            <input
-              type="number"
-              min="1"
-              step="1"
-              data-lane-count
-              :value="parallel.wanted"
-              :disabled="!boardReady || lanesBusy"
-              :aria-busy="lanesBusy"
-              :title="!boardReady ? NOT_READ_TITLE : lanesBusy ? BUSY_TITLE : 'How many task workers may run at once'"
-              @change="onLaneCount"
-            />
-          </label>
-        </div>
         <template v-if="parallel.on">
           <div
             data-weave-lane
@@ -1068,10 +1045,39 @@
             {{ isBusy(controlKey('lookAgain', l.role)) ? 'Looking again…' : 'Look again' }}
           </button>
           <div
+            v-if="l.role === 'task' && (parallel?.on || parallel?.impossible || parallel?.lanesWhy)"
+            data-parallel-mode
+            :class="ui.does()"
+          >
+            <template v-if="parallel.on">Parallel on: {{ taskSlots.filter(t => t.taskId).length }} of {{ taskSlots.length }} task lanes busy.</template>
+            <template v-else-if="parallel.impossible">Parallel off — it cannot work here: {{ parallel.impossible }}</template>
+            <template v-else>
+              <span data-lanes-why>One task lane — {{ parallel.lanesWhy }}.</span>
+            </template>
+            <label v-if="parallel.wanted !== undefined">
+              Task lanes
+              <input
+                type="number"
+                min="1"
+                step="1"
+                data-lane-count
+                :value="parallel.wanted"
+                :disabled="!boardReady || lanesBusy"
+                :aria-busy="lanesBusy"
+                :title="!boardReady ? NOT_READ_TITLE : lanesBusy ? BUSY_TITLE : 'How many task workers may run at once'"
+                @change="onLaneCount"
+              />
+            </label>
+          </div>
+          <!-- SUB-LANES INSIDE THE TASK LANE (USER, 2026-11-14): one card per lane slot, in slot order
+               (CSS order, so the worker rows keep their own markup), idle slots dimmed. -->
+          <div :class="l.role === 'task' && parallel?.on ? ui.subLanes() : 'contents'">
+          <div
             v-for="t in l.role === 'task' ? taskSlots.filter(t => !t.taskId || !l.agents.some(a => a.taskId === t.taskId)) : []"
             :key="`slot-${t.slot}`"
             :data-task-lane="t.taskId ?? 'idle'"
-            :class="ui.worker()"
+            :class="[ui.worker(), ui.subLane(), t.taskId ? '' : 'opacity-70']"
+            :style="{ order: t.slot }"
           >
             <span :class="ui.workerName()">Lane {{ t.slot }}</span>
             <span :class="ui.does()">{{ t.taskId ? `${t.taskId}${t.summary ? ` · ${t.summary}` : ''}` : 'idle' }}</span>
@@ -1080,7 +1086,8 @@
             v-for="a in l.agents"
             :key="a.name"
             :data-task-lane="l.role === 'task' && slotOf(a.taskId) ? a.taskId : undefined"
-            :class="ui.worker()"
+            :class="[ui.worker(), l.role === 'task' && parallel?.on ? ui.subLane() : '']"
+            :style="l.role === 'task' && slotOf(a.taskId) ? { order: slotOf(a.taskId) } : undefined"
           >
             <span
               v-if="l.role === 'task' && slotOf(a.taskId)"
@@ -1175,6 +1182,7 @@
                 :id="a.taskId"
               />{{ a.taskSummary ? ` · ${a.taskSummary}` : '' }}</span
             >
+          </div>
           </div>
           <div
             v-if="l.agents.length === 0 && l.phase !== LanePhase.working"
