@@ -21,9 +21,9 @@ describe('load gate', () => {
     });
   });
 
-  it('threshold boundary: 15 on 10 cores is not busy, just over is', () => {
-    expect(loadNote({ load: 15, cores: 10 })).toBeUndefined();
-    expect(loadNote({ load: 15.1, cores: 10 })).toMatch(/timings are INVALID/);
+  it('threshold boundary: 30 on 10 cores is not busy, just over is', () => {
+    expect(loadNote({ load: 30, cores: 10 })).toBeUndefined();
+    expect(loadNote({ load: 30.1, cores: 10 })).toMatch(/timings are INVALID/);
   });
 
   it('busy note tells the worker to keep working, not defer', () => {

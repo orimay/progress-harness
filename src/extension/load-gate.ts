@@ -13,8 +13,12 @@ import { inRoot, type WorkerClaim } from './worker-registry.ts';
  *    always an option.
  */
 
-/** Busy above this many runnable processes per core: 15 on a 10-core machine. */
-export const LOAD_BUSY_PER_CORE = 1.5;
+/**
+ * Busy above this many runnable processes per core: 30 on a 10-core machine. USER, 2026-11-14:
+ * 1.5 (15) held every project at one task lane, because the idle background (VS Code, Chrome,
+ * one worker's own checks) already sits at 17-24.
+ */
+export const LOAD_BUSY_PER_CORE = 3;
 
 export interface LoadReading {
   load: number;
