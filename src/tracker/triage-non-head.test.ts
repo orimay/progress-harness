@@ -93,6 +93,20 @@ const THREE_QUEUED = [
 
 describe('triage: a message that is not the queue head', () => {
   it(
+    'opens a digit-leading HEAD pinned in its bracketed record form, message:⟨1…⟩',
+    () => {
+      const result = step(
+        ['{"page":"triage","message":"message:⟨1msghead01⟩","role":"triage"}'],
+        [{ ...CARRIER, fixedMessages: [{ id: '1msghead01', text: 'the head, id starts with a digit' }] }],
+      );
+
+      expect(result.stdout).not.toContain('NOT open');
+      expect(message(result.stdout ?? '', '⟨1msghead01⟩').triage_started_at).toBeDefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     'answers a non-head UNPROCESSED message with a non-error page naming the head and a recording exit',
     () => {
       const result = step(

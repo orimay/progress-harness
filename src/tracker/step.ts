@@ -19043,7 +19043,10 @@ export async function runStep(
   // the head AND as #1-of-6 still waiting for it — a fix line telling the reader to finish msg:X
   // so that msg:X can become the head. Stripping on INPUT (not at that one comparison) is what
   // makes the two forms interchangeable on every page that reads `message`.
-  if (state.message !== undefined) state.message = state.message.replace(/^(message|msg):/, '');
+  // A digit-leading id prints as `message:⟨1…⟩`, and workers paste it verbatim: the brackets go
+  // too, or the head never equals itself ("NOT open: head is msg:X" for msg:X, 2026-11-14).
+  if (state.message !== undefined)
+    state.message = state.message.replace(/^(?:message|msg):/, '').replace(/^⟨(.*)⟩$/, '$1');
 
   const page = state.page;
   // Every work-handing call checks it: a worker that always holds a task never reaches the router's
