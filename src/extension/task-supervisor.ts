@@ -201,6 +201,13 @@ export interface TaskSupervisorDeps {
    */
   awaitVerdict?: (task: TaskRecord, cwd: string) => Promise<boolean>;
   /**
+   * Where a task's change sits while it is in a lane: called with the space before its worker
+   * starts and with `undefined` once the lane is done with it. The validate lane picks a completed
+   * row up while the worker is still exiting, so it must find the space from the start — else it
+   * validates the real tree, rejects, and the change never lands.
+   */
+  laneSpace?: (taskId: string, cwd: string | undefined) => void;
+  /**
    * Weaver: resolves a landing the source refused, in the lane's space, from the records of every
    * involved task. With `reviewResolution` a conflict no longer requeues the task.
    */
@@ -1064,6 +1071,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       // A reopened child leaves the parent ACs it covered uncovered: the parent waits on it again.
       onCoverageLost: ({ parent }: { parent: string }) => void reopen(parent),
       spawn: async (lane, cwd) => {
+        deps.laneSpace?.(String(task.id), cwd);
         outcome = await deps.spawn(task, cwd);
         // Proofs exist only once the worker completed; the lane keeps this object as the landed
         // record a later resolution review reads, so they are filled in here.
@@ -1090,7 +1098,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         }),
       // A call only the user can make lands in the tracker's lane_question table.
       ...(lanes > 1 && { questions: await deps.connect() }),
-    });
+    }).finally(() => deps.laneSpace?.(String(task.id), undefined));
     if (result?.reopened || result?.held) return outcome;
     // Its change could not land even on a fresh source: the source is untouched, and the task goes
     // back to the queue, uncounted, to run again on whatever the source holds by then.

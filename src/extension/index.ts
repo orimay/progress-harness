@@ -4305,18 +4305,20 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     loadHold: () => loadHold(readLoad(), aliveClaims(), s.root),
     // task -> validate -> weave: the validate lane picks the `validating` row up as usual, but runs
     // its validator in the lane's space; the verdict is the row leaving `validating`.
-    awaitVerdict: async (task, cwd) => {
+    awaitVerdict: async task => {
       const id = shortTaskId(String(task.id)) ?? String(task.id);
-      s.laneSpaces.set(id, cwd);
-      try {
-        for (;;) {
-          const row = await findTaskByShortId(await connectGuide(s.root), id);
-          if (row?.state !== 'validating') return row?.state === 'done';
-          await new Promise(r => setTimeout(r, 3000));
-        }
-      } finally {
-        s.laneSpaces.delete(id);
+      for (;;) {
+        const row = await findTaskByShortId(await connectGuide(s.root), id);
+        if (row?.state !== 'validating') return row?.state === 'done';
+        await new Promise(r => setTimeout(r, 3000));
       }
+    },
+    // Registered before the worker starts: the validate lane may pick the completed row up while
+    // the worker is still exiting, and must run in the space, not the real tree.
+    laneSpace: (taskId, cwd) => {
+      const id = shortTaskId(taskId) ?? taskId;
+      if (cwd) s.laneSpaces.set(id, cwd);
+      else s.laneSpaces.delete(id);
     },
     // On a landing conflict: the weaver resolves in the space (task role, may edit), then ONE review
     // judges every involved task's ACs there (validate role, read-only). Same profile as the lane.

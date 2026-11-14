@@ -2240,6 +2240,36 @@ describe('task supervisor — lane spaces: orphans, landing order, sync points',
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('the validate lane can find a lane space as soon as its worker completes, before the worker exits', async () => {
+    const { dir } = project();
+    await insertTask(db, { title: 'space early', summary: 'early', tags: ['area-a'] }, NO_EMBED);
+    const spaces = new Map<string, string>();
+    const seen: (string | undefined)[] = [];
+    let done = false;
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      projectDir: dir,
+      lanes: 2,
+      laneSpace: (id, cwd) => (cwd ? spaces.set(id, cwd) : spaces.delete(id)),
+      // The worker completes (row `validating`) and is still running when the validate lane looks.
+      spawn: async (task, cwd) => {
+        writeFileSync(join(cwd!, 'edit.txt'), 'x');
+        await updateTaskFields(db, task.id as never, { state: 'validating' }, NO_EMBED);
+        seen.push(spaces.get(String(task.id)));
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        done = true;
+        return TaskSpawn.worked;
+      },
+      awaitVerdict: async () => true,
+    });
+    sup.start();
+    await until(() => done, 10_000);
+    await sup.stop();
+    expect(seen[0]).toMatch(/guide-lane-.*space$/);
+    expect(spaces.size).toBe(0);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it('a task waiting on another is served only once that one has landed, not when it is approved', async () => {
     const { dir } = project();
     writeFileSync(join(dir, 'a.txt'), 'seed\n');
