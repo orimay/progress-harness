@@ -6,20 +6,17 @@
   import { STATUS_BORDER, STATUS_TEXT } from '../status-palette';
   import { PROSE_MEASURE } from '../hierarchy';
   import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-  import type { BoardSnapshot, ParallelView, WebviewIntent } from '../../shared/protocol.ts';
+  import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import {
     flowEdges,
     type FlowLayout,
     type FlowNodeData,
-    flowLaneEdges,
-    flowLaneNodes,
     flowNodes,
     flowRemaining,
     flowMessages,
     flowSummary,
     layoutFor,
-    PARALLEL_ROWS,
   } from '../flow-graph';
   import { hoverIntent } from '../flow-hover';
   import FlowStopPanel from './FlowStopPanel.vue';
@@ -59,16 +56,23 @@
    * in rather than zoomed down inside it. The default is a plausible editor panel, replaced by the
    * real measurement on the observer's first callback.
    */
-  const box = ref({ height: 700, width: 900 });
-  /** Parallel on: the pipeline splits into lanes and merges at the weaver, two rows taller. */
-  const split = computed(() => !!props.snapshot.lane?.parallel?.on);
-  const layout = computed<FlowLayout>(() => layoutFor(box.value, split.value ? PARALLEL_ROWS : 0));
+  const layout = ref<FlowLayout>(layoutFor({ height: 700, width: 900 }));
 
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
-  const laneNodes = computed(() => flowLaneNodes(props.snapshot, layout.value));
-  /** Lane cards by id: the slot's `data` goes stale when Vue Flow skips a `:nodes` change (see the stop cards). */
-  const laneById = computed(() => new Map(laneNodes.value.map(n => [n.id, n])));
-  const edges = computed(() => [...flowEdges(props.snapshot, layout.value), ...flowLaneEdges(props.snapshot, layout.value)]);
+  /**
+   * PARALLEL LANES LIVE INSIDE "BEING WORKED ON" (USER, 2026-11-14): one chip per open lane (its
+   * task, or idle) and the weaver chip they land through. Null when parallel is off.
+   */
+  const parallel = computed(() => {
+    const p = props.snapshot.lane?.parallel;
+    if (!p?.on) return null;
+    const slots = Math.max(p.lanes ?? 0, p.taskLanes.length, 1);
+    return {
+      lanes: Array.from({ length: slots }, (_, i) => ({ slot: i + 1, ...p.taskLanes[i] })),
+      weave: p.weave,
+    };
+  });
+  const edges = computed(() => flowEdges(props.snapshot, layout.value));
   const summary = computed(() => flowSummary({ ...props.snapshot.counts, remaining: remaining.value }));
   const messages = computed(() => flowMessages(props.snapshot.counts));
   const remaining = computed(() => flowRemaining(props.snapshot.counts, props.snapshot.tasks ?? []));
@@ -141,9 +145,9 @@
     observer = new ResizeObserver(([entry]) => {
       // `contentRect`, not the element's own box: it is the space INSIDE the frame's padding, which
       // is what Vue Flow actually gets to draw in.
-      const rect = entry?.contentRect;
-      if (!rect || rect.width < 1 || rect.height < 1) return;
-      box.value = { height: rect.height, width: rect.width };
+      const box = entry?.contentRect;
+      if (!box || box.width < 1 || box.height < 1) return;
+      layout.value = layoutFor(box);
       // Refit with that shape's own gutter: `fitView` fits the NODES, and the dashed way back is
       // the one thing drawn outside them. Per-side PIXELS rather than one fraction, so the ~60px
       // the way back's label needs on the left is not also charged to the other three sides.
@@ -160,15 +164,6 @@
     observer.observe(frame.value);
   });
   onBeforeUnmount(() => observer?.disconnect());
-  // LANE CARDS COME AND GO after the first fit, and the split adds two rows: refit when the set
-  // changes, or the graph keeps the zoom of the shape it had (user, 2026-11-14: lanes not shown).
-  watch(
-    () => laneNodes.value.map(n => n.id).join(),
-    () =>
-      void nextTick(() =>
-        requestAnimationFrame(() => fitView({ duration: 200, padding: layout.value.fitPadding })),
-      ),
-  );
 
   /**
    * THE GRAPH TAKES THE REST OF THE WINDOW — measured, not `100vh` minus a constant.
@@ -334,7 +329,7 @@
           :style="{ minWidth: `${layout.minCanvasWidth}px` }"
         >
           <VueFlow
-            :nodes="[...nodes, ...laneNodes]"
+            :nodes="nodes"
             :edges="edges"
             :nodes-draggable="false"
             :nodes-connectable="false"
@@ -409,7 +404,36 @@
                 <div :class="ui.label({ zero: data.quiet, live: data.live })">
                   {{ data.stop.label }}
                 </div>
-                <div :class="ui.hint()">{{ data.stop.hint }}</div>
+                <template v-if="id === 'active' && parallel">
+                  <div class="mt-1 flex gap-1">
+                    <div
+                      v-for="l in parallel.lanes"
+                      :key="l.slot"
+                      class="min-w-0 flex-1 truncate rounded border px-1 text-[10px] leading-4"
+                      :class="l.taskId ? 'border-sky-600 text-zinc-200' : 'border-zinc-700 text-zinc-400'"
+                      :aria-label="`Task lane ${l.slot}: ${l.taskId ?? 'idle'}`"
+                      :title="l.summary ?? l.taskId ?? `Lane ${l.slot} idle`"
+                    >
+                      {{ l.summary ?? l.taskId ?? 'idle' }}
+                    </div>
+                  </div>
+                  <div
+                    class="mt-1 truncate rounded border border-violet-600 px-1 text-[10px] leading-4 text-zinc-200"
+                    :aria-label="`Weave lane: ${parallel.weave.current?.taskId ?? 'idle'}; queue ${parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'empty'}`"
+                    title="The weaver lands each lane's change in the real tree, then the check runs."
+                  >
+                    ⤵ weaver: {{ parallel.weave.current ? parallel.weave.current.taskId : 'idle' }}<span
+                      v-if="parallel.weave.queue.length"
+                      class="text-zinc-400"
+                    > · {{ parallel.weave.queue.length }} queued</span>
+                  </div>
+                </template>
+                <div
+                  v-else
+                  :class="ui.hint()"
+                >
+                  {{ data.stop.hint }}
+                </div>
                 <div
                   v-if="data.also"
                   :class="ui.also()"
@@ -417,7 +441,7 @@
                   {{ data.also }}
                 </div>
                 <div
-                  v-if="data.workers > 0"
+                  v-if="data.workers > 0 && !(id === 'active' && parallel)"
                   :class="ui.workers()"
                   title="Workers standing at this stop right now."
                 >
@@ -426,57 +450,6 @@
               </div>
               </template>
             </template>
-            <template #node-lane="{ id }">
-              <Handle
-                id="t-t"
-                type="target"
-                :position="Position.Top"
-                class="opacity-0"
-              />
-              <div
-                v-for="data in [laneById.get(id)!.data as { slot: number; taskId?: string; summary?: string; width: number }]"
-                :key="id"
-                class="rounded border bg-zinc-900 px-2 py-1 text-xs"
-                :class="data.taskId ? 'border-sky-600 text-zinc-200' : 'border-zinc-700 text-zinc-400'"
-                :style="{ width: `${data.width}px` }"
-                :aria-label="`Task lane ${data.slot}: ${data.taskId ?? 'idle'}`"
-                :title="data.summary ?? data.taskId ?? 'idle'"
-              >
-                <div>Lane {{ data.slot }}</div>
-                <div class="truncate">{{ data.summary ?? data.taskId ?? 'idle' }}</div>
-              </div>
-              <Handle
-                id="b-s"
-                type="source"
-                :position="Position.Bottom"
-                class="opacity-0"
-              />
-            </template>
-            <template #node-weave>
-              <Handle
-                id="t-t"
-                type="target"
-                :position="Position.Top"
-                class="opacity-0"
-              />
-              <div
-                v-for="data in [laneById.get('weave')!.data as ParallelView['weave'] & { width: number }]"
-                key="weave"
-                class="rounded border border-violet-600 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
-                :style="{ width: `${data.width}px` }"
-                :aria-label="`Weave lane: ${data.current?.taskId ?? 'idle'}; queue ${data.queue.length ? data.queue.join(', ') : 'empty'}`"
-              >
-                <div>Weaver: {{ data.current ? `${data.current.taskId} (${data.current.kind})` : 'idle' }}</div>
-                <div class="text-zinc-400">Queue: {{ data.queue.length ? data.queue.join(', ') : 'empty' }}</div>
-              </div>
-              <Handle
-                id="b-s"
-                type="source"
-                :position="Position.Bottom"
-                class="opacity-0"
-              />
-            </template>
-
             <Background
               :gap="22"
               pattern-color="#3f3f46"

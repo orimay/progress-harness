@@ -49,7 +49,7 @@ const parallelBoard = (): BoardSnapshot => ({
 });
 
 describe('flow shows parallel lanes', () => {
-  it('draws a card per running task lane and the weave lane', async () => {
+  it('draws a chip per lane and the weaver inside Being worked on', async () => {
     boardReady.value = true;
     render(FlowTab, { props: { snapshot: parallelBoard() } });
     await settle();
@@ -59,6 +59,10 @@ describe('flow shows parallel lanes', () => {
       'Task lane 3: c',
       'Task lane 4: idle',
     ]);
+    // Inside "Being worked on", not cards of their own.
+    const active = screen.getByLabelText(/^Being worked on:/);
+    expect(active.contains(screen.getByLabelText('Task lane 1: a'))).toBe(true);
+    expect(active.contains(screen.getByLabelText(/^Weave lane: /))).toBe(true);
     expect(screen.getByLabelText(/^Weave lane: /).getAttribute('aria-label')).toBe('Weave lane: w1; queue q1, q2');
   });
 });

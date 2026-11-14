@@ -7,14 +7,11 @@ import {
   FLOW_STOPS,
   type FlowLayout,
   flowEdges,
-  flowLaneEdges,
-  flowLaneNodes,
   flowNodes,
   flowRemaining,
   flowSummary,
   CANVAS_CHROME,
   layoutFor,
-  PARALLEL_ROWS,
   linkHandles,
   READABLE_ZOOM,
   stopOfTask,
@@ -560,64 +557,5 @@ describe('stop counts match the tasks listed', () => {
     const nodes = flowNodes(boardWith({ tasks: [] }), WIDE);
     expect(nodes.find(n => n.id === 'validating')?.data.count).toBeNull();
     expect(flowRemaining(EMPTY_BOARD.counts, [])).toBeNull();
-  });
-});
-
-describe('the parallel lanes', () => {
-  const parallel = (taskLanes: { taskId: string; summary?: string }[], on = true, lanes = 3): BoardSnapshot =>
-    boardWith({
-      lane: {
-        ...EMPTY_BOARD.lane,
-        parallel: { on, lanes, taskLanes, weave: { queue: ['q1', 'q2'], current: { taskId: 'w1', kind: 'landing' }, held: [] } },
-      },
-    });
-  const two = parallel([{ taskId: 'a', summary: 'A' }, { taskId: 'b' }]);
-  const split = (frame = { width: 900, height: 700 }) => layoutFor(frame, PARALLEL_ROWS);
-
-  it('splits under "being worked on" into one card per lane, idle ones included, and merges at the weaver', () => {
-    const layout = split();
-    const nodes = flowLaneNodes(two, layout);
-    expect(nodes.map(n => n.id)).toEqual(['lane:1', 'lane:2', 'lane:3', 'weave']);
-    expect(nodes.slice(0, 3).map(n => n.type === 'lane' && [n.data.taskId, n.data.summary])).toEqual([
-      ['a', 'A'],
-      ['b', undefined],
-      [undefined, undefined],
-    ]);
-    const stops = new Map(flowNodes(two, layout).map(n => [n.id, n.position.y]));
-    const laneY = nodes[0]!.position.y;
-    const weaveY = nodes[3]!.position.y;
-    expect(new Set(nodes.slice(0, 3).map(n => n.position.y))).toEqual(new Set([laneY]));
-    expect(stops.get('active')!).toBeLessThan(laneY);
-    expect(laneY).toBeLessThan(weaveY);
-    expect(weaveY).toBeLessThan(stops.get('validating')!);
-  });
-
-  it('lane cards do not overlap', () => {
-    for (const frame of [{ width: 900, height: 700 }, { width: 360, height: 900 }]) {
-      const lanes = flowLaneNodes(two, split(frame)).filter(n => n.type === 'lane');
-      for (let i = 1; i < lanes.length; i++) {
-        const prev = lanes[i - 1]!;
-        expect(lanes[i]!.position.x).toBeGreaterThanOrEqual(prev.position.x + (prev.type === 'lane' ? prev.data.width : 0));
-      }
-    }
-  });
-
-  it('wires worked-on → each lane → weaver → checked, replacing the direct arrow', () => {
-    const layout = split();
-    const ids = [...flowEdges(two, layout), ...flowLaneEdges(two, layout)].map(e => e.id);
-    expect(ids).not.toContain('active->validating');
-    for (const l of ['lane:1', 'lane:2', 'lane:3']) {
-      expect(ids).toContain(`active->${l}`);
-      expect(ids).toContain(`${l}->weave`);
-    }
-    expect(ids).toContain('weave->validating');
-  });
-
-  it('draws nothing and keeps the direct arrow when parallel is off', () => {
-    const layout = layoutFor({ width: 900, height: 700 });
-    expect(flowLaneNodes(parallel([{ taskId: 'a' }], false), layout)).toEqual([]);
-    expect(flowLaneNodes(boardWith({}), layout)).toEqual([]);
-    expect(flowLaneEdges(boardWith({}), layout)).toEqual([]);
-    expect(flowEdges(boardWith({}), layout).map(e => e.id)).toContain('active->validating');
   });
 });

@@ -1,4 +1,4 @@
-import type { BoardAgent, BoardCounts, BoardSnapshot, BoardTask, ParallelView } from '../shared/protocol.ts';
+import type { BoardAgent, BoardCounts, BoardSnapshot, BoardTask } from '../shared/protocol.ts';
 
 /**
  * THE BOARD AS THE PATH WORK TAKES — the numbers the old counts grid showed, laid out as the
@@ -340,8 +340,6 @@ export interface FlowLayout {
    */
   minCanvasHeight: number;
   minCanvasWidth: number;
-  /** Rows the parallel split adds below "being worked on": 0, or `PARALLEL_ROWS`. */
-  extraRows: number;
 }
 
 const clamp = (low: number, value: number, high: number) => Math.min(Math.max(value, low), high);
@@ -362,8 +360,8 @@ const clamp = (low: number, value: number, high: number) => Math.min(Math.max(va
  * this returns the same layout. A budget spent out of the height (which is what it used to be)
  * chases its own tail the moment the canvas is allowed to grow.
  */
-export function layoutFor(frame: { height: number; width: number }, extraRows = 0): FlowLayout {
-  const graphHeight = (5 + extraRows) * STEP_Y + CARD_H;
+export function layoutFor(frame: { height: number; width: number }): FlowLayout {
+  const graphHeight = 5 * STEP_Y + CARD_H;
   // The zoom the shape is being SPENT at. The height still decides it on any panel tall enough to
   // read — that is what fills a wide editor panel with 320px cards — but it may not fall below the
   // floor: under that, a budget priced off the height buys a graph too wide to be read, which is
@@ -427,22 +425,7 @@ export function layoutFor(frame: { height: number; width: number }, extraRows = 
     },
     minCanvasHeight,
     minCanvasWidth,
-    extraRows,
   };
-}
-
-/**
- * PARALLEL LANES SPLIT THE PIPELINE (USER, 2026-11-14: "splits into as many lanes as we have, and
- * they merge via weaver"). Below "being worked on" sit a row of task-lane cards, then the weaver,
- * then "being checked": a lane's worker ends, the weaver lands its change in the real tree, and
- * only then does the check run. Every stop past "being worked on" moves down by these rows.
- */
-export const PARALLEL_ROWS = 2;
-const SPLIT_STEP = 3;
-const LANE_GAP = 16;
-
-function rowOf(step: number, layout: FlowLayout): number {
-  return step > SPLIT_STEP ? step + layout.extraRows : step;
 }
 
 /** Which column a stop really stands in. Two columns fold both branches onto the same side. */
@@ -451,7 +434,7 @@ function columnOf(stop: FlowStop, layout: FlowLayout): number {
 }
 
 export function stopPosition(stop: FlowStop, layout: FlowLayout): { x: number; y: number } {
-  return { x: columnOf(stop, layout) * layout.x, y: rowOf(stop.step, layout) * layout.y };
+  return { x: columnOf(stop, layout) * layout.x, y: stop.step * layout.y };
 }
 
 /**
@@ -679,8 +662,7 @@ function countAt(counts: BoardCounts, key: keyof BoardCounts): null | number {
  * alive too, and "ready to work" moved although nothing runs there.
  */
 export function flowEdges(snapshot: BoardSnapshot, layout: FlowLayout): FlowEdge[] {
-  const split = layout.extraRows > 0;
-  return FLOW_LINKS.filter(link => !(split && link.from === 'active' && link.to === 'validating')).map(link => {
+  return FLOW_LINKS.map(link => {
     const source = FLOW_STOPS.find(s => s.key === link.from);
     const target = FLOW_STOPS.find(s => s.key === link.to);
     if (!source || !target) throw new Error(`flowEdges: ${link.from} -> ${link.to} names no stop`);
@@ -774,81 +756,4 @@ export function taskFacts(task: BoardTask, agents: readonly BoardAgent[]): strin
   if (subtasks > 0)
     facts.push(`${subtasks - (task.children ?? 0)} of ${subtasks} subtask${subtasks === 1 ? '' : 's'} done`);
   return facts;
-}
-
-/** Vertical room one lane card takes in the lane column. */
-interface LaneSlot {
-  slot: number;
-  taskId?: string;
-  summary?: string;
-  width: number;
-}
-
-export type FlowLaneNode = {
-  id: string;
-  position: { x: number; y: number };
-  draggable: false;
-  selectable: false;
-} & ({ type: 'lane'; data: LaneSlot } | { type: 'weave'; data: ParallelView['weave'] & { width: number } });
-
-/**
- * One card per task lane (a running task, or idle), spread across the full width of the graph in
- * the row under "being worked on", and the weaver under them on the main line. Nothing when the
- * layout carries no split rows.
- */
-export function flowLaneNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowLaneNode[] {
-  const parallel = snapshot.lane?.parallel;
-  if (!parallel?.on || layout.extraRows === 0) return [];
-  const slots = Math.max(parallel.lanes ?? 0, parallel.taskLanes.length, 1);
-  const left = layout.columns === 3 ? -layout.x : 0;
-  const span = layout.x + layout.width - left;
-  const width = Math.floor((span - (slots - 1) * LANE_GAP) / slots);
-  const fixed = { draggable: false, selectable: false } as const;
-  const lanes: FlowLaneNode[] = Array.from({ length: slots }, (_, i) => {
-    const run = parallel.taskLanes[i];
-    return {
-      id: `lane:${i + 1}`,
-      type: 'lane',
-      position: { x: left + i * (width + LANE_GAP), y: (SPLIT_STEP + 1) * layout.y },
-      data: { slot: i + 1, width, ...(run && { taskId: run.taskId }), ...(run?.summary && { summary: run.summary }) },
-      ...fixed,
-    };
-  });
-  const weave: FlowLaneNode = {
-    id: 'weave',
-    type: 'weave',
-    position: { x: 0, y: (SPLIT_STEP + 2) * layout.y },
-    data: { ...parallel.weave, width: layout.width },
-    ...fixed,
-  };
-  return [...lanes, weave];
-}
-
-/** Being worked on → each lane → the weaver → being checked. Animated where work is moving. */
-export function flowLaneEdges(snapshot: BoardSnapshot, layout: FlowLayout): FlowEdge[] {
-  const nodes = flowLaneNodes(snapshot, layout);
-  if (nodes.length === 0) return [];
-  const weave = snapshot.lane!.parallel!.weave;
-  const edge = (source: string, target: string, animated: boolean, label?: string): FlowEdge => ({
-    id: `${source}->${target}`,
-    source,
-    target,
-    sourceHandle: 'b-s',
-    targetHandle: 't-t',
-    label: label ?? '',
-    labelStyle: { fill: '#a1a1aa', fontSize: '10px' },
-    labelBgStyle: { fill: '#18181b' },
-    labelBgPadding: [4, 2] as [number, number],
-    labelBgBorderRadius: 4,
-    animated,
-    style: { stroke: '#52525b', strokeWidth: 1.5 },
-    markerEnd: 'arrowclosed',
-    data: { title: '', back: false },
-  });
-  const lanes = nodes.filter(n => n.type === 'lane');
-  return [
-    ...lanes.map(n => edge('active', n.id, n.type === 'lane' && n.data.taskId !== undefined)),
-    ...lanes.map(n => edge(n.id, 'weave', n.type === 'lane' && n.data.taskId !== undefined)),
-    edge('weave', 'validating', weave.current !== undefined, 'weaver lands it'),
-  ];
 }
