@@ -853,310 +853,312 @@
     </div>
 
     <div :class="ui.lanes()">
-      <div
+      <template
         v-for="l in lanes"
         :key="l.role"
-        :class="ui.lane()"
       >
-        <div :class="ui.laneHead()">
-          <span
-            :class="ui.laneLabel()"
-            :title="l.title"
-            >{{ l.label }}</span
-          >
-          <span
-            :class="ui.pill({ tone: l.phase })"
-            :title="l.phaseTitle"
-            >{{ PHASE_LABEL[l.phase] }}</span
-          >
-          <span
-            :class="ui.laneQueue({ empty: !l.queue.count })"
-            :title="l.queue.title"
-            >{{ l.queue.text }}</span
-          >
-          <!-- THE TIME THAT RUNS, at the end of the lane's own line — the same place on every
-               lane. It used to ride the worker row, where it moved with the length of the
-               worker's last log line. -->
-          <span
-            v-if="l.running"
-            :class="ui.laneElapsed()"
-            :title="l.running.title"
-            >{{ l.running.text }}</span
-          >
-          <span
-            v-else-if="l.done"
-            :class="ui.laneElapsed()"
-            :title="l.done.title"
-            >done {{ l.done.text }} ago</span
-          >
-        </div>
-        <div :class="ui.does()">{{ l.does }}</div>
-        <!-- WHO THIS LANE ASKED, IN ORDER, ending at the step it runs. The rows above the last one
-             are steps that were tried and stepped over; what sits below the running step was never
-             consulted and is not painted. -->
-        <ol
-          v-if="l.chain.length"
-          :class="ui.chain()"
-          :aria-label="`${l.label} fallback order`"
-        >
-          <li
-            v-for="(step, i) in l.chain"
-            :key="`${step.profile}:${step.model}:${i}`"
-            :class="ui.chainItem()"
-          >
-            <span
-              v-if="i"
-              :class="ui.chainArrow()"
-              aria-hidden="true"
-              >→</span
-            >
-            <span
-              :class="ui.chainStep({ step: step.state })"
-              :title="step.title"
-            >
-              <span :class="ui.chainPair()">{{ step.pair }}</span>
-              <span v-if="step.note">· {{ step.note }}</span>
-            </span>
-          </li>
-        </ol>
-        <div
-          v-if="l.supervision"
-          :class="ui.supervision()"
-          :title="SUPERVISION_TITLE"
-        >
-          <span
-            :class="ui.pill({ tone: 'supervised' })"
-            :title="SUPERVISION_TITLE"
-            >{{
-              l.supervision.judging ? 'under supervision — reading the run' : 'under supervision'
-            }}</span
-          >
-          <span class="ml-2">
-            <template v-if="!l.supervision.ended"
-              >quiet {{ Math.round(l.supervision.quietMs / 60000) }}m — </template
-            >{{ l.supervision.note }}</span
-          >
-        </div>
-        <div
-          v-if="l.reason"
-          :class="l.reasonTone === 'fault' ? ui.reason() : ui.calmReason()"
-          :title="l.phaseTitle"
-        >
-          {{ l.reason }}
-        </div>
-        <!-- LOOK NOW. A lane that keeps getting nowhere waits longer between tries (the backoff
-             that replaced the attempt cap on 2026-09-20), and until this button existed the only
-             ways to cut that wait short were the palette command, a settings change,
-             pause-then-resume, or a window reload — none of them on the board, and the first
-             three invisible from it. It is rendered whenever the lane is held AND spawning
-             is on: while paused the primary Continue button above already retries every lane, so a
-             second control for the same act would be the noise. -->
-        <button
-          v-if="l.phase === LanePhase.held && !props.lane.paused"
-          type="button"
-          :class="ui.button({ intent: 'secondary' })"
-          :disabled="!boardReady || isBusy(controlKey('lookAgain', l.role))"
-          :aria-busy="isBusy(controlKey('lookAgain', l.role))"
-          :title="
-            !boardReady
-              ? NOT_READ_TITLE
-              : isBusy(controlKey('lookAgain', l.role))
-                ? BUSY_TITLE
-                : LOOK_AGAIN_TITLE
-          "
-          :aria-label="`Make the ${l.label.toLowerCase()} look for work again`"
-          @click="$emit('lookAgain', l.role)"
-        >
-          {{ isBusy(controlKey('lookAgain', l.role)) ? 'Looking again…' : 'Look again' }}
-        </button>
-        <div
-          v-for="a in l.agents"
-          :key="a.name"
-          :class="ui.worker()"
-        >
-          <span
-            :class="ui.dot({ alive: a.alive, supervised: !!l.supervision })"
-            :title="workerAliveTitle(a.alive, !!l.supervision)"
-            :aria-label="workerAliveTitle(a.alive, !!l.supervision)"
-          ></span>
-          <span
-            :class="ui.workerName()"
-            :title="ROLE_TITLE[a.role]"
-            >{{ a.name }}</span
-          >
-          <span
-            v-if="!a.taskId"
-            :class="ui.brief()"
-            :title="`This worker was briefed with: ${a.briefed ?? '(nothing yet)'}. It is not on a single task — a triage worker works one waiting message.`"
-            >{{ a.briefed ?? 'nothing yet' }}</span
-          >
-          <!-- WHICH MESSAGE A TRIAGE WORKER IS ON. User report, 2026-09-25: the row said what page
-               the worker was on and never which message it was triaging. Only while it runs: a
-               finished worker kept quoting its message, so an idle lane read as busy (2026-10-03). -->
-          <span
-            v-if="a.alive && a.message"
-            :class="ui.message()"
-            :title="messageTitle(a.message)"
-            >{{ messageLine(a.message) }}</span
-          >
-          <!-- AND WHAT CAME OF IT: each task filed from the message, with its status. -->
-          <button
-            v-for="t in a.alive && a.message ? filedFrom(a.message) : []"
-            :key="t.id"
-            type="button"
-            :class="ui.filedTask()"
-            :title="taskLinkTitle(t.id, t.summary ?? t.ask)"
-            :aria-label="`Open the task filed from this message: ${t.summary ?? t.ask}`"
-            @click="openTask(t.id)"
-          >
-            filed: {{ t.summary ?? t.ask }} · {{ stateLabel(t.stateRaw ?? t.state) }}
-          </button>
-          <!-- THE WORKER'S OWN LAST MOVE. Everything else on this row is the host describing a
-               process it spawned; this is the page the worker itself asked the tracker for. -->
-          <span
-            v-if="a.taskId && a.briefed"
-            :class="ui.doing()"
-            :title="`What this worker last did through the tracker${a.lastStep ? ` (the ${a.lastStep} page` + (a.lastStepAt ? `, at ${a.lastStepAt}` : '') + ')' : ''}. It comes from the worker's own guide calls, not from watching the process.`"
-            >{{ a.briefed }}</span
-          >
-          <!-- Neither counter is here any more — the live one and "done … ago" both sit on the
-               lane head above, at the one place they can be read without hunting for them. -->
-          <!-- Busy and stopped-being-anything look identical from the process table; they do not
-               look identical here. -->
-          <span
-            v-if="sentBack(a)"
-            :class="ui.sentBack()"
-            title="This validation run has ended. It did not pass the task: it sent it back to a worker, and the task lane is working that same task again now. The two lanes are not on it at once."
-            >sent back — task lane reworking it</span
-          >
-          <span
-            v-if="quietFor(a, now)"
-            :class="ui.quiet()"
-            :title="quietTitle(a)"
-            >quiet {{ quietFor(a, now) }}</span
-          >
-          <!-- WHAT IT IS ON, and a way in. The row used to print the brief line and stop there, so
-               the one thing a reader wants next — the task itself — was a hunt through the Tasks
-               tab by eye. It is a LINK only when the Tasks tab holds that task: following one to a
-               list that does not contain it is the bug this branch exists for. Its id comes first on
-               every lane (user report, 2026-10-02), then the summary when the snapshot holds one. -->
-          <button
-            v-if="a.taskId && onBoard.has(a.taskId)"
-            type="button"
-            :class="ui.taskLink()"
-            :title="taskLinkTitle(a.taskId, a.taskSummary)"
-            :aria-label="`Open the task this worker is on: ${a.taskSummary ?? a.taskId}`"
-            @click="openTask(a.taskId)"
-          >
-            <IdChip
-              kind="task"
-              :id="a.taskId"
-            />{{ a.taskSummary ? ` · ${a.taskSummary}` : '' }}
-          </button>
-          <span
-            v-else-if="a.taskId"
-            :class="ui.offBoardTask()"
-            :title="offBoardTaskTitle(a.taskId)"
-            ><IdChip
-              kind="task"
-              :id="a.taskId"
-            />{{ a.taskSummary ? ` · ${a.taskSummary}` : '' }}</span
-          >
-        </div>
-        <div
-          v-if="l.agents.length === 0 && l.phase !== LanePhase.working"
-          :class="ui.hint()"
-          :title="`No worker process is alive in the ${l.label.toLowerCase()} — nothing is being spent on it right now.`"
-        >
-          no worker running in this lane
-        </div>
-      </div>
-    </div>
-
-    <!-- PARALLEL TASK LANES: each running task lane with its task, then the weave lane that lands
-         their changes one at a time. OFF: the single lane above stands, plus why parallel is off
-         when an impossible-verdict holds. -->
-    <div
-      v-if="parallel?.on || parallel?.impossible || parallel?.lanesWhy"
-      :class="ui.lanes()"
-    >
+      <!-- PARALLEL TASK LANES, between the task and validate lanes: the weaver lands a change before its check runs (USER, 2026-11-14). each running task lane with its task, then the weave lane that lands
+           their changes one at a time. OFF: the single lane above stands, plus why parallel is off
+           when an impossible-verdict holds. -->
       <div
-        data-parallel-mode
-        :class="ui.does()"
+        v-if="l.role === 'validate' && (parallel?.on || parallel?.impossible || parallel?.lanesWhy)"
+        :class="ui.lanes()"
       >
-        <template v-if="parallel.on">Parallel on: {{ parallel.taskLanes.length }} task lane(s) at once.</template>
-        <template v-else-if="parallel.impossible">Parallel off — it cannot work here: {{ parallel.impossible }}</template>
-        <template v-else>
-          <span data-lanes-why>One task lane — {{ parallel.lanesWhy }}.</span>
-        </template>
-        <label v-if="parallel.wanted !== undefined">
-          Task lanes
-          <input
-            type="number"
-            min="1"
-            step="1"
-            data-lane-count
-            :value="parallel.wanted"
-            :disabled="!boardReady || lanesBusy"
-            :aria-busy="lanesBusy"
-            :title="!boardReady ? NOT_READ_TITLE : lanesBusy ? BUSY_TITLE : 'How many task workers may run at once'"
-            @change="onLaneCount"
-          />
-        </label>
-      </div>
-      <template v-if="parallel.on">
         <div
-          v-for="(t, i) in parallel.taskLanes"
-          :key="t.taskId"
-          :data-task-lane="t.taskId"
-          :class="ui.lane()"
+          data-parallel-mode
+          :class="ui.does()"
         >
-          <div :class="ui.laneHead()">
-            <span :class="ui.laneLabel()">Task lane {{ i + 1 }}</span>
-            <span :class="ui.does()">{{ t.taskId }}{{ t.summary ? ` · ${t.summary}` : '' }}</span>
-          </div>
+          <template v-if="parallel.on">Parallel on: {{ parallel.taskLanes.length }} task lane(s) at once.</template>
+          <template v-else-if="parallel.impossible">Parallel off — it cannot work here: {{ parallel.impossible }}</template>
+          <template v-else>
+            <span data-lanes-why>One task lane — {{ parallel.lanesWhy }}.</span>
+          </template>
+          <label v-if="parallel.wanted !== undefined">
+            Task lanes
+            <input
+              type="number"
+              min="1"
+              step="1"
+              data-lane-count
+              :value="parallel.wanted"
+              :disabled="!boardReady || lanesBusy"
+              :aria-busy="lanesBusy"
+              :title="!boardReady ? NOT_READ_TITLE : lanesBusy ? BUSY_TITLE : 'How many task workers may run at once'"
+              @change="onLaneCount"
+            />
+          </label>
         </div>
+        <template v-if="parallel.on">
+          <div
+            v-for="(t, i) in parallel.taskLanes"
+            :key="t.taskId"
+            :data-task-lane="t.taskId"
+            :class="ui.lane()"
+          >
+            <div :class="ui.laneHead()">
+              <span :class="ui.laneLabel()">Task lane {{ i + 1 }}</span>
+              <span :class="ui.does()">{{ t.taskId }}{{ t.summary ? ` · ${t.summary}` : '' }}</span>
+            </div>
+          </div>
+          <div
+            data-weave-lane
+            :class="ui.lane()"
+          >
+            <div :class="ui.laneHead()">
+              <span
+                :class="ui.laneLabel()"
+                title="Lands each finished change into the project one at a time; resolves and reviews a conflicting one first."
+                >Weave lane</span
+              >
+            </div>
+            <div
+              data-weave="current"
+              :class="ui.does()"
+            >
+              <template v-if="parallel.weave.current"
+                >{{ parallel.weave.current.kind === 'resolution' ? 'Resolving conflict of' : 'Landing' }}
+                {{ parallel.weave.current.taskId }}</template
+              >
+              <template v-else>Nothing landing now</template>
+            </div>
+            <div
+              data-weave="queue"
+              :class="ui.does()"
+            >
+              Waiting to land:
+              {{ parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'queue empty' }}
+            </div>
+            <div
+              v-if="parallel.weave.held.length"
+              data-weave="held"
+              :class="ui.does()"
+            >
+              Held on your answer: {{ parallel.weave.held.join(', ') }}
+            </div>
+            <div
+              v-if="parallel.weave.question"
+              data-weave="question"
+              :class="ui.does()"
+            >
+              Question: {{ parallel.weave.question.ask }} ({{ parallel.weave.question.tasks.join(', ') }})
+            </div>
+          </div>
+        </template>
+      </div>
         <div
-          data-weave-lane
           :class="ui.lane()"
         >
           <div :class="ui.laneHead()">
             <span
               :class="ui.laneLabel()"
-              title="Lands each finished change into the project one at a time; resolves and reviews a conflicting one first."
-              >Weave lane</span
+              :title="l.title"
+              >{{ l.label }}</span
+            >
+            <span
+              :class="ui.pill({ tone: l.phase })"
+              :title="l.phaseTitle"
+              >{{ PHASE_LABEL[l.phase] }}</span
+            >
+            <span
+              :class="ui.laneQueue({ empty: !l.queue.count })"
+              :title="l.queue.title"
+              >{{ l.queue.text }}</span
+            >
+            <!-- THE TIME THAT RUNS, at the end of the lane's own line — the same place on every
+                 lane. It used to ride the worker row, where it moved with the length of the
+                 worker's last log line. -->
+            <span
+              v-if="l.running"
+              :class="ui.laneElapsed()"
+              :title="l.running.title"
+              >{{ l.running.text }}</span
+            >
+            <span
+              v-else-if="l.done"
+              :class="ui.laneElapsed()"
+              :title="l.done.title"
+              >done {{ l.done.text }} ago</span
+            >
+          </div>
+          <div :class="ui.does()">{{ l.does }}</div>
+          <!-- WHO THIS LANE ASKED, IN ORDER, ending at the step it runs. The rows above the last one
+               are steps that were tried and stepped over; what sits below the running step was never
+               consulted and is not painted. -->
+          <ol
+            v-if="l.chain.length"
+            :class="ui.chain()"
+            :aria-label="`${l.label} fallback order`"
+          >
+            <li
+              v-for="(step, i) in l.chain"
+              :key="`${step.profile}:${step.model}:${i}`"
+              :class="ui.chainItem()"
+            >
+              <span
+                v-if="i"
+                :class="ui.chainArrow()"
+                aria-hidden="true"
+                >→</span
+              >
+              <span
+                :class="ui.chainStep({ step: step.state })"
+                :title="step.title"
+              >
+                <span :class="ui.chainPair()">{{ step.pair }}</span>
+                <span v-if="step.note">· {{ step.note }}</span>
+              </span>
+            </li>
+          </ol>
+          <div
+            v-if="l.supervision"
+            :class="ui.supervision()"
+            :title="SUPERVISION_TITLE"
+          >
+            <span
+              :class="ui.pill({ tone: 'supervised' })"
+              :title="SUPERVISION_TITLE"
+              >{{
+                l.supervision.judging ? 'under supervision — reading the run' : 'under supervision'
+              }}</span
+            >
+            <span class="ml-2">
+              <template v-if="!l.supervision.ended"
+                >quiet {{ Math.round(l.supervision.quietMs / 60000) }}m — </template
+              >{{ l.supervision.note }}</span
             >
           </div>
           <div
-            data-weave="current"
-            :class="ui.does()"
+            v-if="l.reason"
+            :class="l.reasonTone === 'fault' ? ui.reason() : ui.calmReason()"
+            :title="l.phaseTitle"
           >
-            <template v-if="parallel.weave.current"
-              >{{ parallel.weave.current.kind === 'resolution' ? 'Resolving conflict of' : 'Landing' }}
-              {{ parallel.weave.current.taskId }}</template
+            {{ l.reason }}
+          </div>
+          <!-- LOOK NOW. A lane that keeps getting nowhere waits longer between tries (the backoff
+               that replaced the attempt cap on 2026-09-20), and until this button existed the only
+               ways to cut that wait short were the palette command, a settings change,
+               pause-then-resume, or a window reload — none of them on the board, and the first
+               three invisible from it. It is rendered whenever the lane is held AND spawning
+               is on: while paused the primary Continue button above already retries every lane, so a
+               second control for the same act would be the noise. -->
+          <button
+            v-if="l.phase === LanePhase.held && !props.lane.paused"
+            type="button"
+            :class="ui.button({ intent: 'secondary' })"
+            :disabled="!boardReady || isBusy(controlKey('lookAgain', l.role))"
+            :aria-busy="isBusy(controlKey('lookAgain', l.role))"
+            :title="
+              !boardReady
+                ? NOT_READ_TITLE
+                : isBusy(controlKey('lookAgain', l.role))
+                  ? BUSY_TITLE
+                  : LOOK_AGAIN_TITLE
+            "
+            :aria-label="`Make the ${l.label.toLowerCase()} look for work again`"
+            @click="$emit('lookAgain', l.role)"
+          >
+            {{ isBusy(controlKey('lookAgain', l.role)) ? 'Looking again…' : 'Look again' }}
+          </button>
+          <div
+            v-for="a in l.agents"
+            :key="a.name"
+            :class="ui.worker()"
+          >
+            <span
+              :class="ui.dot({ alive: a.alive, supervised: !!l.supervision })"
+              :title="workerAliveTitle(a.alive, !!l.supervision)"
+              :aria-label="workerAliveTitle(a.alive, !!l.supervision)"
+            ></span>
+            <span
+              :class="ui.workerName()"
+              :title="ROLE_TITLE[a.role]"
+              >{{ a.name }}</span
             >
-            <template v-else>Nothing landing now</template>
+            <span
+              v-if="!a.taskId"
+              :class="ui.brief()"
+              :title="`This worker was briefed with: ${a.briefed ?? '(nothing yet)'}. It is not on a single task — a triage worker works one waiting message.`"
+              >{{ a.briefed ?? 'nothing yet' }}</span
+            >
+            <!-- WHICH MESSAGE A TRIAGE WORKER IS ON. User report, 2026-09-25: the row said what page
+                 the worker was on and never which message it was triaging. Only while it runs: a
+                 finished worker kept quoting its message, so an idle lane read as busy (2026-10-03). -->
+            <span
+              v-if="a.alive && a.message"
+              :class="ui.message()"
+              :title="messageTitle(a.message)"
+              >{{ messageLine(a.message) }}</span
+            >
+            <!-- AND WHAT CAME OF IT: each task filed from the message, with its status. -->
+            <button
+              v-for="t in a.alive && a.message ? filedFrom(a.message) : []"
+              :key="t.id"
+              type="button"
+              :class="ui.filedTask()"
+              :title="taskLinkTitle(t.id, t.summary ?? t.ask)"
+              :aria-label="`Open the task filed from this message: ${t.summary ?? t.ask}`"
+              @click="openTask(t.id)"
+            >
+              filed: {{ t.summary ?? t.ask }} · {{ stateLabel(t.stateRaw ?? t.state) }}
+            </button>
+            <!-- THE WORKER'S OWN LAST MOVE. Everything else on this row is the host describing a
+                 process it spawned; this is the page the worker itself asked the tracker for. -->
+            <span
+              v-if="a.taskId && a.briefed"
+              :class="ui.doing()"
+              :title="`What this worker last did through the tracker${a.lastStep ? ` (the ${a.lastStep} page` + (a.lastStepAt ? `, at ${a.lastStepAt}` : '') + ')' : ''}. It comes from the worker's own guide calls, not from watching the process.`"
+              >{{ a.briefed }}</span
+            >
+            <!-- Neither counter is here any more — the live one and "done … ago" both sit on the
+                 lane head above, at the one place they can be read without hunting for them. -->
+            <!-- Busy and stopped-being-anything look identical from the process table; they do not
+                 look identical here. -->
+            <span
+              v-if="sentBack(a)"
+              :class="ui.sentBack()"
+              title="This validation run has ended. It did not pass the task: it sent it back to a worker, and the task lane is working that same task again now. The two lanes are not on it at once."
+              >sent back — task lane reworking it</span
+            >
+            <span
+              v-if="quietFor(a, now)"
+              :class="ui.quiet()"
+              :title="quietTitle(a)"
+              >quiet {{ quietFor(a, now) }}</span
+            >
+            <!-- WHAT IT IS ON, and a way in. The row used to print the brief line and stop there, so
+                 the one thing a reader wants next — the task itself — was a hunt through the Tasks
+                 tab by eye. It is a LINK only when the Tasks tab holds that task: following one to a
+                 list that does not contain it is the bug this branch exists for. Its id comes first on
+                 every lane (user report, 2026-10-02), then the summary when the snapshot holds one. -->
+            <button
+              v-if="a.taskId && onBoard.has(a.taskId)"
+              type="button"
+              :class="ui.taskLink()"
+              :title="taskLinkTitle(a.taskId, a.taskSummary)"
+              :aria-label="`Open the task this worker is on: ${a.taskSummary ?? a.taskId}`"
+              @click="openTask(a.taskId)"
+            >
+              <IdChip
+                kind="task"
+                :id="a.taskId"
+              />{{ a.taskSummary ? ` · ${a.taskSummary}` : '' }}
+            </button>
+            <span
+              v-else-if="a.taskId"
+              :class="ui.offBoardTask()"
+              :title="offBoardTaskTitle(a.taskId)"
+              ><IdChip
+                kind="task"
+                :id="a.taskId"
+              />{{ a.taskSummary ? ` · ${a.taskSummary}` : '' }}</span
+            >
           </div>
           <div
-            data-weave="queue"
-            :class="ui.does()"
+            v-if="l.agents.length === 0 && l.phase !== LanePhase.working"
+            :class="ui.hint()"
+            :title="`No worker process is alive in the ${l.label.toLowerCase()} — nothing is being spent on it right now.`"
           >
-            Waiting to land:
-            {{ parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'queue empty' }}
-          </div>
-          <div
-            v-if="parallel.weave.held.length"
-            data-weave="held"
-            :class="ui.does()"
-          >
-            Held on your answer: {{ parallel.weave.held.join(', ') }}
-          </div>
-          <div
-            v-if="parallel.weave.question"
-            data-weave="question"
-            :class="ui.does()"
-          >
-            Question: {{ parallel.weave.question.ask }} ({{ parallel.weave.question.tasks.join(', ') }})
+            no worker running in this lane
           </div>
         </div>
       </template>

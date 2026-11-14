@@ -48,6 +48,8 @@ const parallelBoard = (): BoardSnapshot => ({
   },
 });
 
+afterEach(cleanup);
+
 describe('flow shows parallel lanes', () => {
   it('draws a chip per lane and the weaver inside Being worked on', async () => {
     boardReady.value = true;
@@ -64,5 +66,23 @@ describe('flow shows parallel lanes', () => {
     expect(active.contains(screen.getByLabelText('Task lane 1: a'))).toBe(true);
     expect(active.contains(screen.getByLabelText(/^Weave lane: /))).toBe(true);
     expect(screen.getByLabelText(/^Weave lane: /).getAttribute('aria-label')).toBe('Weave lane: w1; queue q1, q2');
+  });
+
+  // USER REPORT, 2026-11-14: "1 being worked on" over three idle chips — workers adopted after a
+  // reload are not in the supervisor's taskLanes, but they are live task agents.
+  it('counts and names live task workers the supervisor did not spawn', async () => {
+    boardReady.value = true;
+    const b = parallelBoard();
+    b.lane.parallel = { on: true, lanes: 3, taskLanes: [], weave: { queue: [], held: [] } };
+    b.counts.active = 1;
+    b.agents = ['a', 'b', 'c'].map(id => ({ name: id, role: 'task', alive: true, taskId: id }) as unknown as (typeof b.agents)[number]);
+    render(FlowTab, { props: { snapshot: b } });
+    await settle();
+    expect(screen.getAllByLabelText(/^Task lane \d/).map(e => e.getAttribute('aria-label'))).toEqual([
+      'Task lane 1: a',
+      'Task lane 2: b',
+      'Task lane 3: c',
+    ]);
+    expect(screen.getByLabelText(/^Being worked on:/).textContent).toMatch(/^\s*3/);
   });
 });

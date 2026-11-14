@@ -66,9 +66,18 @@
   const parallel = computed(() => {
     const p = props.snapshot.lane?.parallel;
     if (!p?.on) return null;
-    const slots = Math.max(p.lanes ?? 0, p.taskLanes.length, 1);
+    // A worker taken over from the previous window is not in the supervisor's own `taskLanes`
+    // (USER, 2026-11-14: "1 being worked on" over three idle chips), so live task workers count too.
+    const busy = [...p.taskLanes];
+    for (const a of props.snapshot.agents ?? []) {
+      if (a.role === 'task' && a.alive && a.taskId && !busy.some(l => l.taskId === a.taskId)) {
+        busy.push({ taskId: a.taskId, ...(a.taskSummary && { summary: a.taskSummary }) });
+      }
+    }
+    const slots = Math.max(p.lanes ?? 0, busy.length, 1);
     return {
-      lanes: Array.from({ length: slots }, (_, i) => ({ slot: i + 1, ...p.taskLanes[i] })),
+      busy: busy.length,
+      lanes: Array.from({ length: slots }, (_, i) => ({ slot: i + 1, ...busy[i] })),
       weave: p.weave,
     };
   });
@@ -103,9 +112,39 @@
   const hoverStop = computed(() => {
     const h = hovered.value;
     if (!h || h.id === selected.value) return null;
+    const lane = laneHover(h.id);
+    if (lane) return { data: lane, rect: h.rect };
     const data = nodes.value.find(n => n.id === h.id)?.data;
     return data ? { data, rect: h.rect } : null;
   });
+  /** A lane chip's hover: the "Being worked on" panel narrowed to that lane's task(s). */
+  const sameTask = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+  const laneHover = (id: string): FlowNodeData | null => {
+    const m = /^lane:(\d+|weave)$/.exec(id);
+    const p = parallel.value;
+    const data = nodes.value.find(n => n.id === 'active')?.data;
+    if (!m || !p || !data) return null;
+    const ids =
+      m[1] === 'weave'
+        ? [p.weave.current?.taskId, ...p.weave.queue].filter((x): x is string => !!x)
+        : [p.lanes[Number(m[1]) - 1]?.taskId].filter((x): x is string => !!x);
+    const label = m[1] === 'weave' ? 'Weave lane' : `Task lane ${m[1]}`;
+    return {
+      ...data,
+      stop: { ...data.stop, label },
+      tasks: (props.snapshot.tasks ?? []).filter(t => ids.some(i => sameTask(t.id, i))),
+    };
+  };
+  const onLaneEnter = (key: number | string, e: MouseEvent) => {
+    e.stopPropagation();
+    hover.enter({ id: `lane:${key}`, rect: (e.currentTarget as HTMLElement).getBoundingClientRect() });
+  };
+  // Back onto the card the chip sits in: its own hover, anchored to the card.
+  const onLaneLeave = (id: string, e: MouseEvent) => {
+    const card = (e.currentTarget as HTMLElement).closest('[data-stop-card]');
+    if (card && card.matches(':hover')) hover.enter({ id, rect: card.getBoundingClientRect() });
+    else hover.leave();
+  };
   const onCardEnter = (id: string, e: MouseEvent) => {
     hover.enter({ id, rect: (e.currentTarget as HTMLElement).getBoundingClientRect() });
   };
@@ -201,7 +240,11 @@
   onActivated(() => void nextTick(measureBody));
   onBeforeUnmount(() => window.removeEventListener('resize', measureBody));
 
-  const countText = (data: FlowNodeData) => (data.count === null ? '—' : String(data.count));
+  // With lanes on, "Being worked on" counts the tasks running in parallel, not the tracker's checkouts.
+  const countText = (data: FlowNodeData) => {
+    if (data.stop.key === 'active' && parallel.value) return String(Math.max(parallel.value.busy, data.count ?? 0));
+    return data.count === null ? '—' : String(data.count);
+  };
   const nodeTitle = (data: FlowNodeData) =>
     data.count === null ? NOT_READ_TITLE : data.stop.title;
 
@@ -382,7 +425,8 @@
                   })
                 "
                 :style="{ width: `${layout.width}px`, maxHeight: `${layout.height}px` }"
-                @mouseenter="onCardEnter(id, $event)"
+data-stop-card
+                                @mouseenter="onCardEnter(id, $event)"
                 @mouseleave="hover.leave"
                 :title="nodeTitle(data)"
                 :aria-label="
@@ -412,7 +456,8 @@
                       class="min-w-0 flex-1 truncate rounded border px-1 text-[10px] leading-4"
                       :class="l.taskId ? 'border-sky-600 text-zinc-200' : 'border-zinc-700 text-zinc-400'"
                       :aria-label="`Task lane ${l.slot}: ${l.taskId ?? 'idle'}`"
-                      :title="l.summary ?? l.taskId ?? `Lane ${l.slot} idle`"
+                      @mouseenter="onLaneEnter(l.slot, $event)"
+                      @mouseleave="onLaneLeave(id, $event)"
                     >
                       {{ l.summary ?? l.taskId ?? 'idle' }}
                     </div>
@@ -420,7 +465,8 @@
                   <div
                     class="mt-1 truncate rounded border border-violet-600 px-1 text-[10px] leading-4 text-zinc-200"
                     :aria-label="`Weave lane: ${parallel.weave.current?.taskId ?? 'idle'}; queue ${parallel.weave.queue.length ? parallel.weave.queue.join(', ') : 'empty'}`"
-                    title="The weaver lands each lane's change in the real tree, then the check runs."
+                    @mouseenter="onLaneEnter('weave', $event)"
+                    @mouseleave="onLaneLeave(id, $event)"
                   >
                     ⤵ weaver: {{ parallel.weave.current ? parallel.weave.current.taskId : 'idle' }}<span
                       v-if="parallel.weave.queue.length"
