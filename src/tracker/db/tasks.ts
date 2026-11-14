@@ -1220,12 +1220,24 @@ function parentKey(task: TaskRecord): string {
  * order is stable when two siblings share a sort_order, e.g. legacy/migrated data).
  * `priorities` is omitted where precedence is irrelevant (plain sibling listings).
  */
+/**
+ * `RecordId.toString()` runs surrealdb's escapeIdent on every call; the board fold calls it on the
+ * same ids thousands of times per read. MEASURED 2026-11-14: escapeIdent 2.4 s of a 30 s extension-
+ * host profile even after sortSiblings stopped re-reading keys. Cached per id object.
+ */
+const idKeys = new WeakMap<object, string>();
+function idKey(ref: RecordId): string {
+  let key = idKeys.get(ref);
+  if (key === undefined) idKeys.set(ref, (key = ref.toString()));
+  return key;
+}
+
 function sortSiblings(tasks: TaskRecord[], priorities?: Map<string, number>): TaskRecord[] {
   // Keys are read ONCE per task, not per comparison: `id.toString()` runs surrealdb's escapeIdent,
   // and the walk re-sorts every sibling list on every pick — measured 2026-11-14 at 9 s of a 30 s
   // extension-host profile (escapeIdent 5.3 s, sortSiblings 3.6 s) on a 1212-row forest.
   const keyed = tasks.map(task => {
-    const id = task.id.toString();
+    const id = idKey(task.id);
     return { task, id, rank: priorities?.get(id), created: msOf(task.created_at) };
   });
   keyed.sort((a, b) => {
@@ -1295,7 +1307,7 @@ export function blockerFinished(blocker: Pick<TaskRecord, 'state'>): boolean {
  * that the blocker landed. */
 export function openBlockers(task: TaskRecord, byId?: Map<string, TaskRecord>): RecordId<'task'>[] {
   return (task.blocked_by ?? []).filter(ref => {
-    const blocker = byId?.get(ref.toString());
+    const blocker = byId?.get(idKey(ref));
     return !blocker || !blockerFinished(blocker);
   });
 }
@@ -1345,7 +1357,7 @@ async function withBlockers(db: Surreal, tasks: TaskRecord[]): Promise<TaskRecor
 
 /** `id.toString()` → row, the lookup every derivation above wants. */
 export function indexById(tasks: TaskRecord[]): Map<string, TaskRecord> {
-  return new Map(tasks.map(t => [t.id.toString(), t]));
+  return new Map(tasks.map(t => [idKey(t.id), t]));
 }
 
 /** Number of embedded questions on `task` still awaiting an answer. 0 = fully resolved.
@@ -1692,10 +1704,10 @@ function isDescendant(
   task: TaskRecord,
   byId?: Map<string, TaskRecord>,
 ): boolean {
-  const target = task.id.toString();
+  const target = idKey(task.id);
   const seen = new Set<string>();
-  for (let row = byId?.get(ref.toString()); row?.parent; row = byId?.get(row.parent.toString())) {
-    const up = row.parent.toString();
+  for (let row = byId?.get(idKey(ref)); row?.parent; row = byId?.get(idKey(row.parent))) {
+    const up = idKey(row.parent);
     if (up === target) return true;
     if (seen.has(up)) return false;
     seen.add(up);
@@ -1738,7 +1750,7 @@ function dfsLeaf(
 ): null | TaskRecord {
   if (prunesSubtree(task, byId)) return null;
 
-  const children = sortSiblings(byParent.get(task.id.toString()) ?? [], priorities);
+  const children = sortSiblings(byParent.get(idKey(task.id)) ?? [], priorities);
   for (const child of children) {
     const leaf = dfsLeaf(child, byParent, priorities, byId, skip);
     if (leaf) return leaf;
