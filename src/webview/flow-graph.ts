@@ -24,7 +24,7 @@ export type FlowTone = 'active' | 'blocked' | 'done' | 'neutral' | 'open' | 'que
 
 export interface FlowStop {
   /** Stable node id AND the `BoardCounts` key it reads — the two are deliberately the same. */
-  key: keyof BoardCounts;
+  key: FlowStopKey;
   label: string;
   hint: string;
   title: string;
@@ -61,6 +61,12 @@ export interface FlowStop {
  * while a tall one uses exactly the shape the panel has. Reading a list of stages downwards is
  * also what every other surface in this board already does.
  */
+/**
+ * `toValidate` is no tracker count: it is the `validating` rows no live validator holds — the
+ * check's queue, as Ready to work is the task lane's (USER, 2026-11-14).
+ */
+export type FlowStopKey = keyof BoardCounts | 'toValidate';
+
 export const FLOW_STOPS: FlowStop[] = [
   {
     key: 'unprocessed',
@@ -131,11 +137,22 @@ export const FLOW_STOPS: FlowStop[] = [
     holds: 'tasks',
   },
   {
+    key: 'toValidate',
+    label: 'Ready to check',
+    hint: 'finished, waiting for the validator',
+    title:
+      'Tasks a worker called finished that no validator holds yet. The validate lane takes them one at a time; they are not done until a check holds.',
+    tone: 'open',
+    step: 4,
+    branch: -1,
+    holds: 'tasks',
+  },
+  {
     key: 'validating',
     label: 'Being checked',
-    hint: 'finished, not verified',
+    hint: 'a validator holds them',
     title:
-      'Tasks a worker called finished that are waiting on an independent check. They are not done — if the check fails they come back as work.',
+      'Tasks a validator is checking right now. They are not done — if the check fails they come back as work.',
     tone: 'active',
     step: 4,
     branch: 0,
@@ -156,8 +173,8 @@ export const FLOW_STOPS: FlowStop[] = [
 ];
 
 export interface FlowLink {
-  from: keyof BoardCounts;
-  to: keyof BoardCounts;
+  from: FlowStopKey;
+  to: FlowStopKey;
   /** The short words ON the arrow. What MOVES work along it, never a restatement of the stops. */
   label: string;
   title: string;
@@ -208,9 +225,15 @@ export const FLOW_LINKS: FlowLink[] = [
   },
   {
     from: 'active',
-    to: 'validating',
+    to: 'toValidate',
     label: 'worker says done',
     title: 'The task lane hands the finished task to the validate lane and moves on to the next.',
+  },
+  {
+    from: 'toValidate',
+    to: 'validating',
+    label: 'validator picks up',
+    title: 'The validate lane takes the next finished task and checks it independently.',
   },
   {
     from: 'validating',
@@ -547,7 +570,7 @@ export function stopOfTask(task: BoardTask): keyof BoardCounts | null {
   return 'open';
 }
 
-export function tasksAtStop(tasks: readonly BoardTask[], key: keyof BoardCounts): BoardTask[] {
+export function tasksAtStop(tasks: readonly BoardTask[], key: FlowStopKey): BoardTask[] {
   return tasks.filter(t => stopOfTask(t) === key);
 }
 
@@ -564,22 +587,40 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
  * `in_progress` row is held by nobody, so it stands at Ready: the lane resumes it from there.
  */
 function placeTasks(tasks: readonly BoardTask[], agents: readonly BoardAgent[]): BoardTask[] {
+  // PARALLEL LANES (USER, 2026-11-14: "1 being worked on" with three workers): every row a live task
+  // worker names stays; the first unclaimed one stays only when no worker claims any.
   const claimed = new Set(agents.filter(a => a.alive && a.role === 'task' && a.taskId).map(a => a.taskId));
   const working = tasks.filter(t => stopOfTask(t) === 'active');
-  const keep = working.find(t => claimed.has(t.id)) ?? working[0];
+  const keep = new Set(working.filter(t => claimed.has(t.id)));
+  if (keep.size === 0 && working[0]) keep.add(working[0]);
   return tasks.map(t =>
-    stopOfTask(t) === 'active' && t !== keep ? { ...t, state: 'open', stateRaw: 'open', ready: true } : t,
+    stopOfTask(t) === 'active' && !keep.has(t) ? { ...t, state: 'open', stateRaw: 'open', ready: true } : t,
   );
+}
+
+/** `validating` rows split by whether a live validator names them: being checked, or waiting for one. */
+function splitChecks(placed: readonly BoardTask[], agents: readonly BoardAgent[]) {
+  const held = new Set(agents.filter(a => a.alive && a.role === 'validate' && a.taskId).map(a => a.taskId));
+  const all = tasksAtStop(placed, 'validating');
+  return { validating: all.filter(t => held.has(t.id)), toValidate: all.filter(t => !held.has(t.id)) };
 }
 
 export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
   const placed = placeTasks(snapshot.tasks ?? [], snapshot.agents ?? []);
   const triageWorkers = (snapshot.agents ?? []).filter(a => a.alive && a.role === 'triage').length;
+  const checks = splitChecks(placed, snapshot.agents ?? []);
   return FLOW_STOPS.map(stop => {
     const workers = workersAt(stop, snapshot.agents ?? []);
-    const tasks = stop.holds === 'tasks' ? tasksAtStop(placed, stop.key) : [];
+    const tasks =
+      stop.key === 'validating' || stop.key === 'toValidate'
+        ? checks[stop.key]
+        : stop.holds === 'tasks'
+          ? tasksAtStop(placed, stop.key)
+          : [];
     const count =
-      stop.key === 'triaging'
+      stop.key === 'validating' || stop.key === 'toValidate'
+        ? checkCount(snapshot.counts, checks, stop.key)
+        : stop.key === 'triaging'
         ? triagingCount(snapshot.counts, workers)
         : stop.key === 'unprocessed'
           ? waitingCount(snapshot.counts, triageWorkers)
@@ -609,6 +650,15 @@ export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode
       selectable: true as const,
     };
   });
+}
+
+/** The `validating` rows split as listed, by the same rule every task stop counts by. */
+function checkCount(
+  counts: BoardCounts,
+  checks: ReturnType<typeof splitChecks>,
+  key: 'toValidate' | 'validating',
+): null | number {
+  return listedCount(countAt(counts, 'validating'), checks[key].length);
 }
 
 /**

@@ -84,7 +84,8 @@ describe('the stops', () => {
       blocked: 3,
       active: 1,
       parked: 2,
-      validating: 1,
+      toValidate: 1,
+      validating: 0,
       doneSession: 4,
     });
   });
@@ -522,10 +523,27 @@ describe('stop counts match the tasks listed', () => {
   it('counts the one task being checked even when the tally says 0', () => {
     const tasks = [task({ id: 'v', state: 'validating' })];
     const board = boardWith({ tasks, counts: { ...EMPTY_BOARD.counts, validating: 0, remaining: 0 } });
-    const node = flowNodes(board, WIDE).find(n => n.id === 'validating');
+    const node = flowNodes(board, WIDE).find(n => n.id === 'toValidate');
     expect(node?.data.count).toBe(1);
     expect(node?.data.tasks.map(t => t.id)).toEqual(['v']);
     expect(node?.data.quiet).toBe(false);
+  });
+
+  // USER, 2026-11-14: one validator, so Being checked holds what it names; the rest wait.
+  it('splits validating rows into being checked and ready to check by the live validator', () => {
+    const tasks = ['v1', 'v2', 'v3'].map(id => task({ id, state: 'validating' }));
+    const agents = [{ name: 'val', role: 'validate', alive: true, taskId: 'v2' }] as never;
+    const nodes = flowNodes(boardWith({ tasks, agents, counts: { ...EMPTY_BOARD.counts, validating: 3 } }), WIDE);
+    const at = (id: string) => nodes.find(n => n.id === id)!.data;
+    expect(at('validating').tasks.map(t => t.id)).toEqual(['v2']);
+    expect(at('toValidate').tasks.map(t => t.id)).toEqual(['v1', 'v3']);
+  });
+
+  it('keeps every in-progress task a live task worker names (parallel lanes)', () => {
+    const tasks = ['a', 'b', 'c'].map(id => task({ id, state: 'in_progress' }));
+    const agents = ['a', 'b', 'c'].map(id => ({ name: id, role: 'task', alive: true, taskId: id })) as never;
+    const node = flowNodes(boardWith({ tasks, agents, counts: { ...EMPTY_BOARD.counts, active: 3 } }), WIDE).find(n => n.id === 'active');
+    expect(node?.data.count).toBe(3);
   });
 
   it('every task stop count equals its list, and the live stops sum to the total', () => {

@@ -80,6 +80,8 @@ describe('the counts, one figure at a time', () => {
         'doneSession',
         'open',
         'parked',
+        // Not a tracker count: the validating rows no validator holds (2026-11-14).
+        'toValidate',
         'triaging',
         'validating',
         'unprocessed',
