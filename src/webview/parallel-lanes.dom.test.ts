@@ -53,6 +53,19 @@ describe('parallel lanes on the board', () => {
     expect(c.querySelector('[data-weave="question"]')).toBeNull();
   });
 
+  it('ON: live task workers the supervisor did not spawn fill lanes inside the task lane, idle slots pad it', () => {
+    const c = render(RightNowPanel, {
+      props: {
+        lane: { ...EMPTY_BOARD.lane, parallel: { on: true, lanes: 3, taskLanes: [], weave: { queue: [], held: [] } } },
+        agents: [{ name: 'w1', role: 'task', alive: true, taskId: 'aaa1' }] as never,
+        tasks: [],
+        counts: EMPTY_BOARD.counts,
+      },
+    }).container;
+    expect([...c.querySelectorAll('[data-task-lane]')].map(r => r.getAttribute('data-task-lane')).sort()).toEqual(['aaa1', 'idle', 'idle']);
+    expect(c.querySelector('[data-parallel-mode]')!.textContent).toContain('1 of 3 task lanes busy');
+  });
+
   it('OFF: single lane, no task-lane rows, no weave lane', () => {
     for (const c of [panel(), panel({ on: false, taskLanes: [], weave: { queue: [], held: [] } })]) {
       expect(c.querySelectorAll('[data-task-lane]').length).toBe(0);

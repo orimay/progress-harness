@@ -85,4 +85,13 @@ describe('flow shows parallel lanes', () => {
     ]);
     expect(screen.getByLabelText(/^Being worked on:/).textContent).toMatch(/^\s*3/);
   });
+
+  it('splits Being checked into checking now and waiting', async () => {
+    boardReady.value = true;
+    const b = board([task('v1', 'validating'), task('v2', 'validating')], { validating: 2 });
+    b.agents = [{ name: 'v', role: 'validate', alive: true, taskId: 'v1' }] as never;
+    render(FlowTab, { props: { snapshot: b } });
+    await settle();
+    expect(document.querySelector('[data-checking-split]')!.textContent).toMatch(/1 checking now · 1 waiting/);
+  });
 });

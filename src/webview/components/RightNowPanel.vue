@@ -459,6 +459,25 @@
   /** The one split of the running workers into rows — see `laneAgents`. */
   const painted = computed(() => laneAgents(props.agents));
   const parallel = computed(() => props.lane.parallel);
+  /**
+   * THE TASK LANE'S SUB-LANES, ONE LIST (USER, 2026-11-14: "I expected the task lane to unite those
+   * three"). The supervisor's own lanes plus live task workers it did not spawn (taken over after a
+   * reload), padded with idle slots up to the lane count. Drawn inside the task lane's row.
+   */
+  const taskSlots = computed(() => {
+    const p = parallel.value;
+    if (!p?.on) return [];
+    const busy: { taskId: string; summary?: string }[] = [...p.taskLanes];
+    for (const a of props.agents) {
+      if (a.role === 'task' && a.alive && a.taskId && !busy.some(l => l.taskId === a.taskId)) {
+        busy.push({ taskId: a.taskId, ...(a.taskSummary && { summary: a.taskSummary }) });
+      }
+    }
+    const n = Math.max(p.lanes ?? 0, busy.length);
+    return Array.from({ length: n }, (_, i) => ({ slot: i + 1, ...busy[i] }));
+  });
+  const slotOf = (taskId: string | undefined) =>
+    taskId === undefined ? undefined : taskSlots.value.find(s => s.taskId === taskId)?.slot;
 
   const lanes = computed(() =>
     LANE_COPY.map(copy => {
@@ -868,7 +887,7 @@
           data-parallel-mode
           :class="ui.does()"
         >
-          <template v-if="parallel.on">Parallel on: {{ parallel.taskLanes.length }} task lane(s) at once.</template>
+          <template v-if="parallel.on">Parallel on: {{ taskSlots.filter(t => t.taskId).length }} of {{ taskSlots.length }} task lanes busy.</template>
           <template v-else-if="parallel.impossible">Parallel off — it cannot work here: {{ parallel.impossible }}</template>
           <template v-else>
             <span data-lanes-why>One task lane — {{ parallel.lanesWhy }}.</span>
@@ -889,17 +908,6 @@
           </label>
         </div>
         <template v-if="parallel.on">
-          <div
-            v-for="(t, i) in parallel.taskLanes"
-            :key="t.taskId"
-            :data-task-lane="t.taskId"
-            :class="ui.lane()"
-          >
-            <div :class="ui.laneHead()">
-              <span :class="ui.laneLabel()">Task lane {{ i + 1 }}</span>
-              <span :class="ui.does()">{{ t.taskId }}{{ t.summary ? ` · ${t.summary}` : '' }}</span>
-            </div>
-          </div>
           <div
             data-weave-lane
             :class="ui.lane()"
@@ -1060,10 +1068,25 @@
             {{ isBusy(controlKey('lookAgain', l.role)) ? 'Looking again…' : 'Look again' }}
           </button>
           <div
-            v-for="a in l.agents"
-            :key="a.name"
+            v-for="t in l.role === 'task' ? taskSlots.filter(t => !t.taskId || !l.agents.some(a => a.taskId === t.taskId)) : []"
+            :key="`slot-${t.slot}`"
+            :data-task-lane="t.taskId ?? 'idle'"
             :class="ui.worker()"
           >
+            <span :class="ui.workerName()">Lane {{ t.slot }}</span>
+            <span :class="ui.does()">{{ t.taskId ? `${t.taskId}${t.summary ? ` · ${t.summary}` : ''}` : 'idle' }}</span>
+          </div>
+          <div
+            v-for="a in l.agents"
+            :key="a.name"
+            :data-task-lane="l.role === 'task' && slotOf(a.taskId) ? a.taskId : undefined"
+            :class="ui.worker()"
+          >
+            <span
+              v-if="l.role === 'task' && slotOf(a.taskId)"
+              :class="ui.workerName()"
+              >Lane {{ slotOf(a.taskId) }}</span
+            >
             <span
               :class="ui.dot({ alive: a.alive, supervised: !!l.supervision })"
               :title="workerAliveTitle(a.alive, !!l.supervision)"

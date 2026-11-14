@@ -81,6 +81,9 @@
       weave: p.weave,
     };
   });
+  const checking = computed(
+    () => (props.snapshot.agents ?? []).filter(a => a.role === 'validate' && a.alive && a.taskId).length,
+  );
   const edges = computed(() => flowEdges(props.snapshot, layout.value));
   const summary = computed(() => flowSummary({ ...props.snapshot.counts, remaining: remaining.value }));
   const messages = computed(() => flowMessages(props.snapshot.counts));
@@ -479,6 +482,15 @@ data-stop-card
                   :class="ui.hint()"
                 >
                   {{ data.stop.hint }}
+                </div>
+                <!-- ONE VALIDATOR, SEVERAL ROWS (USER, 2026-11-14): the count is every task waiting on a
+                     check; only the ones a live validator holds are being checked right now. -->
+                <div
+                  v-if="id === 'validating' && (data.count ?? 0) > 0"
+                  :class="ui.also()"
+                  data-checking-split
+                >
+                  {{ checking }} checking now · {{ Math.max(0, (data.count ?? 0) - checking) }} waiting
                 </div>
                 <div
                   v-if="data.also"
