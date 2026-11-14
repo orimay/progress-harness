@@ -5,7 +5,7 @@
   import { tv } from 'tailwind-variants';
   import { STATUS_BORDER, STATUS_TEXT } from '../status-palette';
   import { PROSE_MEASURE } from '../hierarchy';
-  import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref } from 'vue';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import {
@@ -61,6 +61,8 @@
 
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
   const laneNodes = computed(() => flowLaneNodes(props.snapshot, layout.value));
+  /** Lane cards by id: the slot's `data` goes stale when Vue Flow skips a `:nodes` change (see the stop cards). */
+  const laneById = computed(() => new Map(laneNodes.value.map(n => [n.id, n])));
   const edges = computed(() => flowEdges(props.snapshot, layout.value));
   const summary = computed(() => flowSummary({ ...props.snapshot.counts, remaining: remaining.value }));
   const messages = computed(() => flowMessages(props.snapshot.counts));
@@ -153,6 +155,15 @@
     observer.observe(frame.value);
   });
   onBeforeUnmount(() => observer?.disconnect());
+  // LANE CARDS COME AND GO after the first fit, in a column right of every stop: refit when the set
+  // changes, or they land off the canvas (user, 2026-11-14: lanes and weave not shown).
+  watch(
+    () => laneNodes.value.map(n => n.id).join(),
+    () =>
+      void nextTick(() =>
+        requestAnimationFrame(() => fitView({ duration: 200, padding: layout.value.fitPadding })),
+      ),
+  );
 
   /**
    * THE GRAPH TAKES THE REST OF THE WINDOW — measured, not `100vh` minus a constant.
@@ -410,8 +421,10 @@
               </div>
               </template>
             </template>
-            <template #node-lane="{ data }">
+            <template #node-lane="{ id }">
               <div
+                v-for="data in [laneById.get(id)?.data as { taskId: string; summary?: string }]"
+                :key="id"
                 class="rounded border border-sky-600 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
                 :style="{ width: `${layout.width}px` }"
                 :aria-label="`Task lane: ${data.taskId}`"
@@ -420,8 +433,10 @@
                 ⇉ {{ data.taskId }}<span v-if="data.summary" class="text-zinc-400"> · {{ data.summary }}</span>
               </div>
             </template>
-            <template #node-weave="{ data }">
+            <template #node-weave>
               <div
+                v-for="data in [snapshot.lane!.parallel!.weave]"
+                key="weave"
                 class="rounded border border-violet-600 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
                 :style="{ width: `${layout.width}px` }"
                 :aria-label="`Weave lane: ${data.current?.taskId ?? 'idle'}; queue ${data.queue.length ? data.queue.join(', ') : 'empty'}`"
