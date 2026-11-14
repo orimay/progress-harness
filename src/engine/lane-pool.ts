@@ -277,8 +277,13 @@ export function cleanOrphanSpaces(projectDir: string, keep?: (task: string) => b
   return cleaned;
 }
 
+/**
+ * Same-area tasks wait for each other; an UNTAGGED task overlaps nothing. USER, 2026-11-14: the old
+ * "untagged touches every area" held focus-assistant at one lane, since 628 of its 637 open tasks
+ * carry no tags. A real collision still surfaces at hand-back as a named conflict for the weaver.
+ */
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
-  if (a.tags.length === 0 || b.tags.length === 0) return true;
+  if (a.tags.length === 0 || b.tags.length === 0) return false;
   return a.tags.some(t => b.tags.includes(t));
 }
 

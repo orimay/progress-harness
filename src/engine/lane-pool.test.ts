@@ -105,7 +105,7 @@ describe('runLanes', () => {
     expect(log.order).toEqual(['start a', 'end a', 'start b', 'end b']);
   });
 
-  it('untagged task counts as touching every area', async () => {
+  it('untagged task runs beside any other', async () => {
     const { log, spawn } = recorder();
     await runLanes({
       projectDir: project(PASSING),
@@ -116,7 +116,7 @@ describe('runLanes', () => {
       ],
       spawn,
     });
-    expect(log.maxLive).toBe(1);
+    expect(log.maxLive).toBe(2);
   });
 
   it('same-area task waits while a disjoint one still runs alongside', async () => {
