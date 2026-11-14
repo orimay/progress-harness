@@ -41,6 +41,7 @@ const parallelBoard = (): BoardSnapshot => ({
     ...EMPTY_BOARD.lane,
     parallel: {
       on: true,
+      lanes: 4,
       taskLanes: [{ taskId: 'a' }, { taskId: 'b' }, { taskId: 'c' }],
       weave: { queue: ['q1', 'q2'], current: { taskId: 'w1', kind: 'landing' }, held: [] },
     },
@@ -52,10 +53,11 @@ describe('flow shows parallel lanes', () => {
     boardReady.value = true;
     render(FlowTab, { props: { snapshot: parallelBoard() } });
     await settle();
-    expect(screen.getAllByLabelText(/^Task lane: /).map(e => e.getAttribute('aria-label'))).toEqual([
-      'Task lane: a',
-      'Task lane: b',
-      'Task lane: c',
+    expect(screen.getAllByLabelText(/^Task lane \d/).map(e => e.getAttribute('aria-label'))).toEqual([
+      'Task lane 1: a',
+      'Task lane 2: b',
+      'Task lane 3: c',
+      'Task lane 4: idle',
     ]);
     expect(screen.getByLabelText(/^Weave lane: /).getAttribute('aria-label')).toBe('Weave lane: w1; queue q1, q2');
   });

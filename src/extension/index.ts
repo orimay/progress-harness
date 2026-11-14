@@ -6257,7 +6257,7 @@ function parallelView(s: FolderSession): ParallelView {
     on: (v?.lanes ?? 1) > 1,
     ...(impossible && { impossible }),
     ...(v?.lanesWhy !== undefined && { lanesWhy: v.lanesWhy }),
-    ...(v && { wanted: v.wanted }),
+    ...(v && { wanted: v.wanted, lanes: v.lanes }),
     taskLanes: v?.taskLanes ?? [],
     weave: v?.weave ?? { queue: [], held: [] },
   };

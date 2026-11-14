@@ -6,18 +6,20 @@
   import { STATUS_BORDER, STATUS_TEXT } from '../status-palette';
   import { PROSE_MEASURE } from '../hierarchy';
   import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-  import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import type { BoardSnapshot, ParallelView, WebviewIntent } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import {
     flowEdges,
     type FlowLayout,
     type FlowNodeData,
+    flowLaneEdges,
     flowLaneNodes,
     flowNodes,
     flowRemaining,
     flowMessages,
     flowSummary,
     layoutFor,
+    PARALLEL_ROWS,
   } from '../flow-graph';
   import { hoverIntent } from '../flow-hover';
   import FlowStopPanel from './FlowStopPanel.vue';
@@ -57,13 +59,16 @@
    * in rather than zoomed down inside it. The default is a plausible editor panel, replaced by the
    * real measurement on the observer's first callback.
    */
-  const layout = ref<FlowLayout>(layoutFor({ height: 700, width: 900 }));
+  const box = ref({ height: 700, width: 900 });
+  /** Parallel on: the pipeline splits into lanes and merges at the weaver, two rows taller. */
+  const split = computed(() => !!props.snapshot.lane?.parallel?.on);
+  const layout = computed<FlowLayout>(() => layoutFor(box.value, split.value ? PARALLEL_ROWS : 0));
 
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
   const laneNodes = computed(() => flowLaneNodes(props.snapshot, layout.value));
   /** Lane cards by id: the slot's `data` goes stale when Vue Flow skips a `:nodes` change (see the stop cards). */
   const laneById = computed(() => new Map(laneNodes.value.map(n => [n.id, n])));
-  const edges = computed(() => flowEdges(props.snapshot, layout.value));
+  const edges = computed(() => [...flowEdges(props.snapshot, layout.value), ...flowLaneEdges(props.snapshot, layout.value)]);
   const summary = computed(() => flowSummary({ ...props.snapshot.counts, remaining: remaining.value }));
   const messages = computed(() => flowMessages(props.snapshot.counts));
   const remaining = computed(() => flowRemaining(props.snapshot.counts, props.snapshot.tasks ?? []));
@@ -136,9 +141,9 @@
     observer = new ResizeObserver(([entry]) => {
       // `contentRect`, not the element's own box: it is the space INSIDE the frame's padding, which
       // is what Vue Flow actually gets to draw in.
-      const box = entry?.contentRect;
-      if (!box || box.width < 1 || box.height < 1) return;
-      layout.value = layoutFor(box);
+      const rect = entry?.contentRect;
+      if (!rect || rect.width < 1 || rect.height < 1) return;
+      box.value = { height: rect.height, width: rect.width };
       // Refit with that shape's own gutter: `fitView` fits the NODES, and the dashed way back is
       // the one thing drawn outside them. Per-side PIXELS rather than one fraction, so the ~60px
       // the way back's label needs on the left is not also charged to the other three sides.
@@ -155,8 +160,8 @@
     observer.observe(frame.value);
   });
   onBeforeUnmount(() => observer?.disconnect());
-  // LANE CARDS COME AND GO after the first fit, in a column right of every stop: refit when the set
-  // changes, or they land off the canvas (user, 2026-11-14: lanes and weave not shown).
+  // LANE CARDS COME AND GO after the first fit, and the split adds two rows: refit when the set
+  // changes, or the graph keeps the zoom of the shape it had (user, 2026-11-14: lanes not shown).
   watch(
     () => laneNodes.value.map(n => n.id).join(),
     () =>
@@ -422,28 +427,54 @@
               </template>
             </template>
             <template #node-lane="{ id }">
+              <Handle
+                id="t-t"
+                type="target"
+                :position="Position.Top"
+                class="opacity-0"
+              />
               <div
-                v-for="data in [laneById.get(id)?.data as { taskId: string; summary?: string }]"
+                v-for="data in [laneById.get(id)!.data as { slot: number; taskId?: string; summary?: string; width: number }]"
                 :key="id"
-                class="rounded border border-sky-600 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
-                :style="{ width: `${layout.width}px` }"
-                :aria-label="`Task lane: ${data.taskId}`"
-                :title="data.summary ?? data.taskId"
+                class="rounded border bg-zinc-900 px-2 py-1 text-xs"
+                :class="data.taskId ? 'border-sky-600 text-zinc-200' : 'border-zinc-700 text-zinc-400'"
+                :style="{ width: `${data.width}px` }"
+                :aria-label="`Task lane ${data.slot}: ${data.taskId ?? 'idle'}`"
+                :title="data.summary ?? data.taskId ?? 'idle'"
               >
-                ⇉ {{ data.taskId }}<span v-if="data.summary" class="text-zinc-400"> · {{ data.summary }}</span>
+                <div>Lane {{ data.slot }}</div>
+                <div class="truncate">{{ data.summary ?? data.taskId ?? 'idle' }}</div>
               </div>
+              <Handle
+                id="b-s"
+                type="source"
+                :position="Position.Bottom"
+                class="opacity-0"
+              />
             </template>
             <template #node-weave>
+              <Handle
+                id="t-t"
+                type="target"
+                :position="Position.Top"
+                class="opacity-0"
+              />
               <div
-                v-for="data in [snapshot.lane!.parallel!.weave]"
+                v-for="data in [laneById.get('weave')!.data as ParallelView['weave'] & { width: number }]"
                 key="weave"
                 class="rounded border border-violet-600 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
-                :style="{ width: `${layout.width}px` }"
+                :style="{ width: `${data.width}px` }"
                 :aria-label="`Weave lane: ${data.current?.taskId ?? 'idle'}; queue ${data.queue.length ? data.queue.join(', ') : 'empty'}`"
               >
-                <div>Weave: {{ data.current ? `${data.current.taskId} (${data.current.kind})` : 'idle' }}</div>
+                <div>Weaver: {{ data.current ? `${data.current.taskId} (${data.current.kind})` : 'idle' }}</div>
                 <div class="text-zinc-400">Queue: {{ data.queue.length ? data.queue.join(', ') : 'empty' }}</div>
               </div>
+              <Handle
+                id="b-s"
+                type="source"
+                :position="Position.Bottom"
+                class="opacity-0"
+              />
             </template>
 
             <Background

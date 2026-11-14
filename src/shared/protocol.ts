@@ -2040,6 +2040,8 @@ export interface ParallelView {
   /** Why only one task lane runs: the setting, or the capacity check's failure. */
   /** Task lanes the setting asks for; the board edits it. */
   wanted?: number;
+  /** Task lanes open now (capacity): one card per lane on the flow. */
+  lanes?: number;
   lanesWhy?: string;
   /** One entry per task lane running now. */
   taskLanes: { taskId: string; summary?: string }[];
