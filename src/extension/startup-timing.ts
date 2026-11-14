@@ -22,7 +22,9 @@
  */
 import { AsyncLocalStorage, createHook, executionAsyncResource } from 'node:async_hooks';
 import { Session } from 'node:inspector';
-import { basename } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { appendLogLine } from './log-file.ts';
 
@@ -92,8 +94,31 @@ export function ownTime<T>(fn: () => T): T {
   }
 }
 
+/**
+ * `kill -USR2 <extension host pid>` writes a 30 s CPU profile of the whole host to
+ * `$TMPDIR/ext-host-<pid>-<time>.cpuprofile`. For the bursts the startup profile never sees: a
+ * host idling at 1% that spikes to 150% (2026-11-14). Its own Session, so a startup profile still
+ * running is not disturbed.
+ */
+function onProfileSignal(): void {
+  const session = new Session();
+  session.connect();
+  session.post('Profiler.enable');
+  session.post('Profiler.start');
+  setTimeout(() => {
+    session.post('Profiler.stop', (err, result) => {
+      session.disconnect();
+      if (err) return;
+      const path = join(tmpdir(), `ext-host-${process.pid}-${Date.now()}.cpuprofile`);
+      writeFileSync(path, JSON.stringify(result.profile));
+      appendLogLine(`PROFILE written ${path}`);
+    });
+  }, 30_000).unref();
+}
+
 /** Start the clock — the first thing `activate()` does. */
 export function startupBegin(): void {
+  if (process.listenerCount('SIGUSR2') === 0) process.on('SIGUSR2', onProfileSignal);
   origin = performance.now();
   done = false;
   loop.reset();
