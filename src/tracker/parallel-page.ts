@@ -2,11 +2,12 @@
  * `parallel` page: the repair task's entry to the parallel guard. Read mode, re-run self-test to
  * switch it back on, record why it cannot work here, or edit the isolation recipe under self-test.
  */
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Surreal } from 'surrealdb';
 import { type IsolationRecipe, loadRecipe } from '../engine/isolation-recipe.ts';
 import { editRecipe, parallelStatus, recordImpossible, recordResearchCheck, recordResearchTask, tryRepair } from '../engine/parallel-guard.ts';
+import { connectDb } from './db/daemon.ts';
 import { insertTask } from './db/tasks.ts';
 
 export interface ParallelPageInput {
@@ -64,17 +65,58 @@ function parallelOn(root: string): boolean {
   return st.parallel && !st.impossible && typeof loadRecipe(root) !== 'string' && st.setupCostMs !== undefined;
 }
 
+/** Where harness work is filed: the harness tree's own tracker. */
+export interface HarnessTracker {
+  root: string;
+  open: () => Promise<Surreal>;
+}
+
+/**
+ * Harness tree root: `GUIDE_HARNESS_ROOT`, else the `harness-root` file sync-installed writes
+ * beside the installed bundle. Null when neither names a tracker folder.
+ */
+export function harnessTracker(): HarnessTracker | null {
+  let root = process.env.GUIDE_HARNESS_ROOT?.trim();
+  if (!root) {
+    const marker = process.argv[1] ? join(dirname(process.argv[1]), '..', 'harness-root') : '';
+    if (marker && existsSync(marker)) root = readFileSync(marker, 'utf8').trim();
+  }
+  if (!root || !existsSync(join(root, '.guide'))) return null;
+  const r = root;
+  return { root: r, open: () => connectDb(r) };
+}
+
+function same(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return a === b;
+  }
+}
+
 /**
  * Router hook: in a tracker project (has `.guide`) with parallel off and no impossible-verdict,
  * files one research task deciding whether parallel can work here. Not refiled while it is live.
+ * Parallel repair is harness work, so the task goes to the harness tracker; a project's own
+ * backlog would bury it behind every older task while only one lane runs.
  * Every check's outcome lands in the state file as `researchCheck`.
  */
-export async function ensureParallelResearch(db: Surreal, root: string): Promise<void> {
+export async function ensureParallelResearch(
+  db: Surreal,
+  root: string,
+  harness: HarnessTracker | null = harnessTracker(),
+): Promise<void> {
   if (!existsSync(join(root, '.guide'))) return;
-  recordResearchCheck(root, await researchOutcome(db, root));
+  const elsewhere = harness && !same(harness.root, root) ? harness : null;
+  const target = elsewhere ? await elsewhere.open() : db;
+  try {
+    recordResearchCheck(root, await researchOutcome(target, root, elsewhere !== null));
+  } finally {
+    if (elsewhere) await target.close().catch(() => undefined);
+  }
 }
 
-async function researchOutcome(db: Surreal, root: string): Promise<string> {
+async function researchOutcome(db: Surreal, root: string, inHarness: boolean): Promise<string> {
   if (parallelOn(root)) return 'parallel on';
   const st = parallelStatus(root);
   if (st.impossible) return `impossible-verdict holds: ${st.impossible}`;
@@ -83,10 +125,12 @@ async function researchOutcome(db: Surreal, root: string): Promise<string> {
     const state = rows?.[0]?.state;
     if (state && state !== 'done' && state !== 'archived') return `research live ${st.researchTask}`;
   }
+  const where = inHarness ? ` (project: ${root})` : '';
   const row = await insertTask(db, {
-    summary: 'Decide whether parallel lanes can work in this project',
+    summary: `Decide whether parallel lanes can work in ${inHarness ? root.split('/').pop() : 'this project'}`,
     title:
-      'Parallel lanes are off here. Find out whether task lanes can each get own space and hand work back safely.\n\n' +
+      `Parallel lanes are off in project ${root}. Find out whether task lanes can each get own space and hand work back safely.\n\n` +
+      (inHarness ? `Run every parallel page with that project as working folder${where}.\n` : '') +
       'Write isolation recipe for this project and test it: {"help":"parallel"}.\n' +
       '- Works: EDIT page with recipe and reason (kept in history), then REPAIR page — self-test passes, parallel on.\n' +
       '- Cannot work: IMPOSSIBLE page with why and the recipe you tried. Not asked again until recipe or project changes.',

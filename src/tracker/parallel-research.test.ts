@@ -85,3 +85,27 @@ describe('parallel research step', () => {
     expect(JSON.parse(readFileSync(join(root, '.guide', 'parallel-state.json'), 'utf8')).researchCheck.outcome).toMatch(/^research live task:/);
   }, 60_000);
 });
+
+describe('parallel research task home', () => {
+  it('lands in the harness tracker, not the project backlog, and is not refiled', async () => {
+    const { ensureParallelResearch } = await import('./parallel-page.ts');
+    const root = mkdtempSync(join(tmpdir(), 'parallel-project-'));
+    mkdirSync(join(root, '.guide'));
+    const harnessRoot = mkdtempSync(join(tmpdir(), 'parallel-harness-'));
+    mkdirSync(join(harnessRoot, '.guide'));
+    const { db: project } = await createMemDb();
+    const { db: harness } = await createMemDb();
+    const opener = { root: harnessRoot, open: async () => new Proxy(harness, { get: (t, k) => (k === 'close' ? async () => undefined : Reflect.get(t, k)) }) };
+    await ensureParallelResearch(project, root, opener);
+    await ensureParallelResearch(project, root, opener);
+    const count = async (d: Surreal) => (await d.query<[{ c: number }[]]>('SELECT count() AS c FROM task GROUP ALL'))[0][0]?.c ?? 0;
+    expect(await count(project)).toBe(0);
+    expect(await count(harness)).toBe(1);
+    const [rows] = await harness.query<[{ summary: string; title: string }[]]>('SELECT summary, title FROM task');
+    expect(rows[0]?.title).toContain(root);
+    const st = JSON.parse(readFileSync(join(root, '.guide', 'parallel-state.json'), 'utf8'));
+    expect(st.researchCheck.outcome).toMatch(/^research live task:/);
+    await project.close();
+    await harness.close();
+  }, 60_000);
+});

@@ -25,7 +25,7 @@
  * installed tree kept surrealdb 2.0.8 after the project moved to 2.2.2 for SurrealDB 4.0, every
  * readiness probe failed against the 4.0 daemon, and the wedge check SIGTERMed healthy daemons.
  */
-import { cpSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -62,6 +62,10 @@ rmSync(join(installed, 'dist'), { recursive: true, force: true });
 cpSync(distSrc, join(installed, 'dist'), { recursive: true });
 cpSync(join(projectRoot, 'package.json'), join(installed, 'package.json'));
 cpSync(join(projectRoot, 'media'), join(installed, 'media'), { recursive: true });
+// Harness tree root, read by the CLI to file harness work (parallel repair) in the harness
+// tracker. From node_modules' real path: a lane space links it to the real tree, and the
+// space itself is deleted after hand-back.
+writeFileSync(join(installed, 'harness-root'), dirname(realpathSync(join(projectRoot, 'node_modules'))) + '\n');
 
 /** Link one workspace package into the installed tree's `node_modules`, replacing any stale link. */
 function linkDep(name) {
