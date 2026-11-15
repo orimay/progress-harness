@@ -86,7 +86,7 @@ export function harnessTracker(): HarnessTracker | null {
   return { root: r, open: () => connectDb(r) };
 }
 
-function same(a: string, b: string): boolean {
+export function sameDir(a: string, b: string): boolean {
   try {
     return realpathSync(a) === realpathSync(b);
   } catch {
@@ -107,7 +107,7 @@ export async function ensureParallelResearch(
   harness: HarnessTracker | null = harnessTracker(),
 ): Promise<void> {
   if (!existsSync(join(root, '.guide'))) return;
-  const elsewhere = harness && !same(harness.root, root) ? harness : null;
+  const elsewhere = harness && !sameDir(harness.root, root) ? harness : null;
   const target = elsewhere ? await elsewhere.open() : db;
   try {
     recordResearchCheck(root, await researchOutcome(target, root, elsewhere !== null));

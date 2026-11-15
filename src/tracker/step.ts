@@ -308,9 +308,11 @@ import { clampOutput, isNoOpCheck } from './gate.ts';
 import { GUIDE_HOW, guideFor, listGuides, runGuidesPage, shownPath } from './guides.ts';
 import {
   ensureParallelResearch,
+  harnessTracker,
   PARALLEL_HELP,
   type ParallelPageInput,
   runParallelPage,
+  sameDir,
 } from './parallel-page.ts';
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { runIngestPage } from './recipes/ingest.ts';
@@ -767,6 +769,8 @@ interface StepState {
   /** `capture` only: the task this filing is follow-up work FOR — the new task takes on every
    * message that task is linked to, so those messages' fulfillment boards list it and wait. */
   followUpOf?: string;
+  /** `capture` only: "harness" files the task in the harness tracker, not this project's. */
+  tracker?: 'harness';
   allMessages?: boolean;
   role?: 'task' | 'triage';
   /** The write is the USER's. Never trusted from a payload: `runStep` refuses it unless the
@@ -1055,6 +1059,7 @@ const StepSchema = Type.Object(
     duplicateAction: Type.Optional(Type.Enum({ create: 'create', merge: 'merge', link: 'link' })),
     duplicateTarget: Type.Optional(Type.String()),
     followUpOf: Type.Optional(Type.String()),
+    tracker: Type.Optional(Type.Enum({ harness: 'harness' })),
     allMessages: Type.Optional(Type.Boolean()),
     /**
      * THE LANE THE CALLER IS, and every lane the harness runs has to be namable here. `validate`
@@ -1481,6 +1486,7 @@ const PAGE_FIELDS = {
     'duplicateAction',
     'duplicateTarget',
     'followUpOf',
+    'tracker',
     'files',
   ],
   'start': ['task', 'verify', 'qualityReview', 'allMessages'],
@@ -6033,6 +6039,39 @@ async function assignedTriageMessage(db: Surreal): Promise<MessageRecord | undef
   return message && !message.processed_at ? message : undefined;
 }
 
+/**
+ * `capture` with `"tracker":"harness"`: files the task in the harness tree's tracker. A project
+ * worker that hit a harness defect filed it in its own project, where no lane can edit the
+ * harness tree (q5rs00v9qftws9q06vnw, user ruling 2026-11-15: harness work is a harness task).
+ */
+async function captureInHarness(db: Surreal, carried: Record<string, unknown>, state: StepState): Promise<number> {
+  const harness = harnessTracker();
+  if (!harness) {
+    return promptError(
+      carried,
+      'No harness tracker found (no GUIDE_HARNESS_ROOT, no harness-root beside the bundle).',
+      'Drop "tracker" to file here, or ask user where harness work goes.',
+      '{"help":"capture"} = free-form task creation.',
+    );
+  }
+  const here = process.env.GUIDE_PROJECT_ROOT ?? process.cwd();
+  const project = here.split('/').pop() ?? here;
+  const target = sameDir(harness.root, here) ? db : await harness.open();
+  try {
+    const task = await insertTask(target, {
+      title: `${String(state.ask)}\n\nFiled from project ${here}.`,
+      summary: String(state.summary),
+      verify: String(state.verify),
+      ...(normalizeList(state.tags).length > 0 ? { tags: normalizeList(state.tags) } : {}),
+    });
+    console.log(stepLine(carried));
+    console.log(`✓ filed ${shortId(task.id)} "${String(state.summary)}" in harness tracker (from ${project}) — nothing else changed.`);
+    return 0;
+  } finally {
+    if (target !== db) await target.close().catch(() => undefined);
+  }
+}
+
 /** `capture` — Claude-initiated task (discovery-grade ask with no triggering message). */
 async function runCapture(db: Surreal, state: StepState): Promise<number> {
   const carried: Record<string, unknown> = { page: 'capture' };
@@ -6045,6 +6084,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     'tagDescriptions',
     'constraints',
     'followUpOf',
+    'tracker',
   ] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
   }
@@ -6150,6 +6190,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
+  if (state.tracker === 'harness') return captureInHarness(db, carried, state);
 
   // Duplication check. Title-string matching alone misses same-fact tasks worded completely
   // differently (a real miss this session: "Close ArkType migration GATES 3 and 4" vs "GATE 3 of
@@ -16554,6 +16595,9 @@ const HELP_TOPICS: Record<string, string> = {
     'for work unrelated to those messages — or park it ({"page":"park"}) when it is finding\n' +
     'for user to approve rather than work to file. In task run, capture without "followUpOf"\n' +
     'files as FINDING of task you run on, never at root.\n' +
+    'HARNESS DEFECT (this guide CLI, worker spawn, lanes, judge, board)? Add\n' +
+    '"tracker":"harness": task files in harness tracker, where its workers can edit harness\n' +
+    'code. Never file harness work in project tracker.\n' +
     'Prose is rendered as markdown for human reader, same as extract: {"help":"writing"}.\n' +
     '"confirm":true is NOT always last step: if duplicate check surfaces candidate,\n' +
     'payload carrying only "confirm":true is not honoured — candidates are reprinted and\n' +
