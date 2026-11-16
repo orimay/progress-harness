@@ -108,4 +108,22 @@ describe('parallel research task home', () => {
     await project.close();
     await harness.close();
   }, 60_000);
+
+  it('a live research task filed in the project tracker is not refiled in the harness', async () => {
+    const { ensureParallelResearch } = await import('./parallel-page.ts');
+    const root = mkdtempSync(join(tmpdir(), 'parallel-project-'));
+    mkdirSync(join(root, '.guide'));
+    const harnessRoot = mkdtempSync(join(tmpdir(), 'parallel-harness-'));
+    mkdirSync(join(harnessRoot, '.guide'));
+    const { db: project } = await createMemDb();
+    const { db: harness } = await createMemDb();
+    await ensureParallelResearch(project, root, null);
+    const opener = { root: harnessRoot, open: async () => new Proxy(harness, { get: (t, k) => (k === 'close' ? async () => undefined : Reflect.get(t, k)) }) };
+    await ensureParallelResearch(project, root, opener);
+    const count = async (d: Surreal) => (await d.query<[{ c: number }[]]>('SELECT count() AS c FROM task GROUP ALL'))[0][0]?.c ?? 0;
+    expect(await count(project)).toBe(1);
+    expect(await count(harness)).toBe(0);
+    await project.close();
+    await harness.close();
+  }, 60_000);
 });
