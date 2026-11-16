@@ -40,6 +40,15 @@ function judgeBy(cmd: string | undefined, cwd: string, extra: () => object, afte
     const input = JSON.stringify({ ...extra(), signals: snap });
     const ask = () => spawnSync(cmd, { shell: true, cwd, input, encoding: 'utf8', timeout: 120_000 }).stdout ?? '';
     const model = cmd === DEFAULT_JUDGE;
+    if (model) {
+      // The prompt's clear-cut rules are plain arithmetic, which a small model gets wrong; apply them here.
+      const e = extra() as { silenceMs: number; usualGapMs: number | null; runMs: number };
+      const clear = e.usualGapMs === null ? e.runMs < 30_000 : e.silenceMs < 3 * e.usualGapMs;
+      if (clear) {
+        after();
+        return 'working';
+      }
+    }
     const ok = () => {
       const out = ask();
       // A failed or empty model call is no verdict; only a clear `stuck` answer may stop a run.
