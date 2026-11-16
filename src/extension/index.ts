@@ -1990,6 +1990,7 @@ async function refreshAuthStatuses(): Promise<void> {
   const seen = new Set<string>();
   let moved = false;
   let cameBack = false;
+  let signedIn = false;
   for (const acc of discoverAccounts()) {
     const auth = authFor(acc.backend);
     const dir = acc.configDir ?? '';
@@ -1999,6 +2000,8 @@ async function refreshAuthStatuses(): Promise<void> {
     const after = await auth.get(dir);
     if (after.state !== before) moved = true;
     if (before === 'out' && after.state === 'in') cameBack = true;
+    // `before` is undefined right after a sign-in from the panel (it drops the entry first).
+    if (before !== 'in' && after.state === 'in') signedIn = true;
     // `before` is undefined right after a sign-in from the panel (it drops the entry first), so the
     // hub hears every arrival at `in`: it was holding the account as out from a broker's answer.
     if (before !== 'in' && after.state === 'in') {
@@ -2033,6 +2036,8 @@ async function refreshAuthStatuses(): Promise<void> {
   }
   // A signed-in account may serve what deferred tasks wait for: the hub re-asks, then releases them.
   if (cameBack) void mcpHub?.refresh();
+  // Lanes held on a signed-out account start now, not after their backoff (user ask, 2026-11-16).
+  if (signedIn) retryAllLanes();
 }
 
 /**
