@@ -5,7 +5,9 @@
  * judge; a "working" verdict keeps it alive and backs the next ask off.
  *
  * - Judge: shell command in `GUIDE_STUCK_JUDGE`, signal snapshot JSON on stdin, prints `stuck` or
- *   `working`. Unset → every suspect run is judged stuck.
+ *   `working`. Unset → DEFAULT_JUDGE, a one-shot model call; empty → every suspect run is judged stuck.
+ *   Input JSON: `silenceMs`, `usualGapMs` (longest earlier gap between output chunks), `runMs`,
+ *   `outputTail` (last 4 KB, chunks stamped with seconds since start), `signals` (the snapshot).
  * - User: file `<GUIDE_STUCK_CONTROL_DIR>/<this pid>` holding `overrule` keeps the run alive
  *   whatever the judge says; `stop` stops it now. While it runs, `<pid>.run` in that folder holds
  *   `{cmd, cwd, startedAt}` so the board can list live runs; it is removed when the run ends.
@@ -25,10 +27,18 @@ interface RunnerArg {
   flatMs: number;
 }
 
-function judgeBy(cmd: string | undefined, cwd: string, after: () => void) {
+const JUDGE_PROMPT =
+  'Check run uses CPU but printed nothing new lately. Input JSON: silenceMs = quiet time now, usualGapMs = longest quiet time before between outputs (null = no output yet), runMs = time running, outputTail = last output stamped [seconds since start]. ' +
+  'silenceMs under 3x usualGapMs = working. No output yet and runMs under 30000 = working. ' +
+  'silenceMs far past 3x usualGapMs, or same error repeating = stuck. Answer ONE word: stuck or working.';
+/** Default judge: one-shot model call, snapshot on stdin. */
+export const DEFAULT_JUDGE = `claude -p --model haiku ${JSON.stringify(JUDGE_PROMPT)}`;
+
+function judgeBy(cmd: string | undefined, cwd: string, extra: () => object, after: () => void) {
   return async (snap: unknown): Promise<Verdict> => {
     if (!cmd) return 'stuck';
-    const r = spawnSync(cmd, { shell: true, cwd, input: JSON.stringify(snap), encoding: 'utf8' });
+    const input = JSON.stringify({ ...extra(), signals: snap });
+    const r = spawnSync(cmd, { shell: true, cwd, input, encoding: 'utf8', timeout: 120_000 });
     after(); // the user may have overruled or stopped while the judge thought
     return /\bworking\b/i.test(r.stdout ?? '') ? 'working' : 'stuck';
   };
@@ -54,14 +64,26 @@ export function runWatched(o: RunnerArg): void {
     } catch {}
   }
   let bytes = 0;
-  c.stdout!.on('data', (d: Buffer) => {
+  const t0 = Date.now();
+  let lastOut = t0;
+  let tail = '';
+  let usualGap: number | null = null;
+  const seen = (d: Buffer) => {
     bytes += d.length;
+    const now = Date.now();
+    usualGap = Math.max(usualGap ?? 0, now - lastOut);
+    lastOut = now;
+    tail = (tail + `[${((lastOut - t0) / 1000).toFixed(1)}] ${d.toString('utf8')}`).slice(-4096);
+  };
+  c.stdout!.on('data', (d: Buffer) => {
+    seen(d);
     process.stdout.write(d);
   });
   c.stderr!.on('data', (d: Buffer) => {
-    bytes += d.length;
+    seen(d);
     process.stderr.write(d);
   });
+  const extra = () => ({ silenceMs: Date.now() - lastOut, usualGapMs: usualGap, runMs: Date.now() - t0, outputTail: tail });
   const killGroup = () => {
     try {
       process.kill(-c.pid!, 'SIGKILL');
@@ -77,7 +99,7 @@ export function runWatched(o: RunnerArg): void {
     pid: c.pid!,
     cwd: o.cwd,
     outputBytes: () => bytes,
-    judge: judgeBy(process.env.GUIDE_STUCK_JUDGE, o.cwd, () => control()),
+    judge: judgeBy(process.env.GUIDE_STUCK_JUDGE ?? DEFAULT_JUDGE, o.cwd, extra, () => control()),
     backoffMs: Number.isFinite(backoff) && backoff > 0 ? backoff : undefined,
     stop: killGroup,
   });

@@ -10,10 +10,12 @@ describe('stuck verdict', () => {
   beforeEach(() => {
     held = process.env.GUIDE_STUCK_MS;
     process.env.GUIDE_STUCK_MS = '1500';
+    process.env.GUIDE_STUCK_JUDGE = ''; // no model call: every suspect run is judged stuck
   });
   afterEach(() => {
     if (held === undefined) delete process.env.GUIDE_STUCK_MS;
     else process.env.GUIDE_STUCK_MS = held;
+    delete process.env.GUIDE_STUCK_JUDGE;
   });
   const dir = () => mkdtempSync(join(tmpdir(), 'stuck-'));
 

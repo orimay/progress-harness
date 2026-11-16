@@ -20,6 +20,7 @@ beforeEach(() => {
   process.env.GUIDE_STUCK_MS = '800';
   process.env.GUIDE_STUCK_BACKOFF_MS = '1500';
   process.env.GUIDE_STUCK_CONTROL_DIR = ctl;
+  process.env.GUIDE_STUCK_JUDGE = '';
 });
 afterEach(() => {
   for (const k of KEYS) {
