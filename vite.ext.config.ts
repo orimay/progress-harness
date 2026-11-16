@@ -38,6 +38,7 @@ export default defineConfig({
       entry: {
         'extension': resolve(__dirname, 'src/extension/index.ts'),
         'guide-cli': resolve(__dirname, 'src/tracker/cli-main.ts'),
+        'stuck-runner': resolve(__dirname, 'src/tracker/stuck-runner.ts'),
       },
       formats: ['cjs'],
       // .cjs so both are CommonJS regardless of package.json "type": "module" (VSCode's host loads

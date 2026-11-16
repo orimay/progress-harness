@@ -1,4 +1,7 @@
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from '../shared/low-priority.ts';
 
 /**
@@ -49,7 +52,15 @@ export const PROBE = [
   '});',
 ].join('\n');
 
-/** JSON argument for `PROBE`. */
+/** Node argv that starts `stuck-runner`: the bundled `.cjs` beside this file, else the source. */
+function runnerArgv(): string[] {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const built = join(here, 'stuck-runner.cjs');
+  if (existsSync(built)) return [built];
+  return ['--experimental-strip-types', '--no-warnings', join(here, 'stuck-runner.ts')];
+}
+
+/** JSON argument for `PROBE` and `stuck-runner`. */
 export function probeArg(file: string, args: string[], cwd: string, shell?: boolean | string): string {
   return JSON.stringify({ file, args, shell: shell ?? false, cwd, flatMs: stuckMs() });
 }
@@ -64,7 +75,7 @@ export function probedSpawnSync(
   opts: SpawnSyncOptionsWithStringEncoding,
 ): SpawnSyncReturns<string> {
   const cwd = String(opts.cwd ?? process.cwd());
-  const r = spawnSync(process.execPath, ['-e', PROBE, probeArg(file, args, cwd, opts.shell)], {
+  const r = spawnSync(process.execPath, [...runnerArgv(), probeArg(file, args, cwd, opts.shell)], {
     ...opts,
     shell: false,
   });

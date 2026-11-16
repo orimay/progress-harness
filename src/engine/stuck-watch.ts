@@ -23,6 +23,8 @@ export interface StuckWatchOptions extends SamplerOptions {
   /** Model judge; called only for suspect runs. */
   judge: (snap: SignalSnapshot) => Promise<Verdict>;
   stop: () => void;
+  /** First wait after a "working" verdict; defaults to JUDGE_BACKOFF_MS. */
+  backoffMs?: number;
 }
 
 export interface StuckState {
@@ -37,7 +39,7 @@ export function createStuckWatch(opts: StuckWatchOptions) {
   const startedAt = opts.startedAt ?? Date.now();
   const st: StuckState = { verdict: undefined, suspect: false, overruled: false, asks: 0 };
   let nextAskAt = 0;
-  let backoff = JUDGE_BACKOFF_MS;
+  let backoff = opts.backoffMs ?? JUDGE_BACKOFF_MS;
   let done = false;
   let samples = 0;
 
