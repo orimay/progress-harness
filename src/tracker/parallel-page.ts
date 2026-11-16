@@ -4,6 +4,7 @@
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Surreal } from 'surrealdb';
 import { type IsolationRecipe, loadRecipe } from '../engine/isolation-recipe.ts';
 import { editRecipe, parallelStatus, recordImpossible, recordResearchCheck, recordResearchTask, tryRepair } from '../engine/parallel-guard.ts';
@@ -78,8 +79,11 @@ export interface HarnessTracker {
 export function harnessTracker(): HarnessTracker | null {
   let root = process.env.GUIDE_HARNESS_ROOT?.trim();
   if (!root) {
-    const marker = process.argv[1] ? join(dirname(process.argv[1]), '..', 'harness-root') : '';
-    if (marker && existsSync(marker)) root = readFileSync(marker, 'utf8').trim();
+    // argv[1] is the bundle only in the CLI; the extension host loads this chunk too, so the
+    // module's own folder is checked as well.
+    const dirs = [process.argv[1] ? dirname(process.argv[1]) : '', dirname(fileURLToPath(import.meta.url))];
+    const marker = dirs.filter(Boolean).map(d => join(d, '..', 'harness-root')).find(m => existsSync(m));
+    if (marker) root = readFileSync(marker, 'utf8').trim();
   }
   if (!root || !existsSync(join(root, '.guide'))) return null;
   const r = root;
@@ -110,20 +114,23 @@ export async function ensureParallelResearch(
   const elsewhere = harness && !sameDir(harness.root, root) ? harness : null;
   const target = elsewhere ? await elsewhere.open() : db;
   try {
-    recordResearchCheck(root, await researchOutcome(target, root, elsewhere !== null));
+    recordResearchCheck(root, await researchOutcome(target, root, elsewhere !== null, elsewhere ? db : undefined));
   } finally {
     if (elsewhere) await target.close().catch(() => undefined);
   }
 }
 
-async function researchOutcome(db: Surreal, root: string, inHarness: boolean): Promise<string> {
+async function researchOutcome(db: Surreal, root: string, inHarness: boolean, project?: Surreal): Promise<string> {
   if (parallelOn(root)) return 'parallel on';
   const st = parallelStatus(root);
   if (st.impossible) return `impossible-verdict holds: ${st.impossible}`;
   if (st.researchTask) {
-    const [rows] = await db.query<[{ state: string }[]]>('SELECT state FROM type::record($id)', { id: st.researchTask });
-    const state = rows?.[0]?.state;
-    if (state && state !== 'done' && state !== 'archived') return `research live ${st.researchTask}`;
+    // A task filed before the move to the harness tracker lives in the project's: live there counts too.
+    for (const where of project ? [db, project] : [db]) {
+      const [rows] = await where.query<[{ state: string }[]]>('SELECT state FROM type::record($id)', { id: st.researchTask });
+      const state = rows?.[0]?.state;
+      if (state && state !== 'done' && state !== 'archived') return `research live ${st.researchTask}`;
+    }
   }
   const where = inHarness ? ` (project: ${root})` : '';
   const row = await insertTask(db, {

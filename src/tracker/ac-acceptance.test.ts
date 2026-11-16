@@ -224,6 +224,21 @@ describe('the validator accepts each criterion from the user seat', () => {
     expect(await stateOf(db, task.id)).not.toBe('validating');
   });
 
+  // A parallel lane runs in its own space (the worker's cwd); a file it created exists only there.
+  it('accepts a file new in the lane space, still refuses one that exists nowhere', async () => {
+    const lane = mkdtempSync(join(tmpdir(), 'harness-ac-acceptance-lane-'));
+    mkdirSync(join(lane, 'src'), { recursive: true });
+    writeFileSync(join(lane, 'src/fresh.ts'), '');
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(lane);
+    const refused = await complete({ acChecks: [entry(1)], files: ['src/fresh.ts', 'nope/ghost.ts'] });
+    expect(refused.out).toContain('nope/ghost.ts');
+    expect(refused.out).not.toContain('  src/fresh.ts');
+    expect(await stateOf(db, task.id)).not.toBe('validating');
+    await complete({ acChecks: [entry(1)], files: ['src/fresh.ts'] });
+    cwd.mockRestore();
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
   it('refuses a guide name that does not exist', async () => {
     await complete({ acChecks: [entry(1)], files: ['src/lane.ts'] });
     const r = await complete({

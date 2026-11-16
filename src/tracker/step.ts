@@ -8345,7 +8345,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     const root = stepProjectRoot();
     const files = normalizeFiles(root, state.files);
     const changed = new Set(changedSince(root, task.id.toString()) ?? []);
-    const ghosts = files.filter(f => !existsSync(join(root, f)) && !changed.has(f));
+    // A parallel-lane worker runs in its own space (its cwd); files it created exist only there.
+    const space = process.cwd();
+    const ghosts = files.filter(
+      f => !existsSync(join(root, f)) && !existsSync(join(space, f)) && !changed.has(f),
+    );
     if (ghosts.length > 0) {
       return promptError(
         { ...acEcho, check: state.check },
