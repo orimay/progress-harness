@@ -68,10 +68,12 @@ describe('stuck judge through runCheck', () => {
 
   it('a judge answering working keeps a suspect run alive, and each next ask comes later', () => {
     judge('working');
-    const r = runCheck(spin(9000), dir());
+    // Ends on the third ask, not on a wall-clock span: a starved spinner just takes longer.
+    const third = `if(Date.now()>=n){n=Date.now()+100;try{if(require('fs').readFileSync('${asks}','utf8').trim().split('\\\\n').length>=3)process.exit(0)}catch{}}`;
+    const r = runCheck(spin(0, third), dir());
     expect(r.exitCode).toBe(0);
     const t = askTimes();
-    expect(t.length).toBeGreaterThanOrEqual(3);
+    expect(t.length).toBe(3);
     expect(t[1] - t[0]).toBeGreaterThanOrEqual(1500);
     expect(t[2] - t[1]).toBeGreaterThanOrEqual(3000);
   }, 120_000);
