@@ -1,5 +1,5 @@
 import { RecordId, type Surreal } from 'surrealdb';
-import { markRecipeVerified, resolveRecipe, reviseRecipe } from './store.ts';
+import { markRecipeVerified, projectFingerprint, resolveRecipe, reviseRecipe } from './store.ts';
 import { redact, redactValue, trialRecipe } from './trial.ts';
 
 /**
@@ -91,7 +91,7 @@ async function settle(db: Surreal, root: string, s: IngestInput): Promise<number
     });
     if (!('version' in w))
       return refuse(`proposal ${id} not applied: ${'refused' in w ? w.refused : `version conflict, now ${w.conflict.current}`}.`, 'List: {"page":"ingest"}');
-    await markRecipeVerified(db, r.op, root);
+    await markRecipeVerified(db, r.op, root, projectFingerprint(root));
     await db.query('UPDATE $id SET state = "applied"', { id: r.id });
     console.log(`✓ proposal ${id} applied: "${r.op}" now version ${w.version}.`);
   }

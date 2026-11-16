@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RecordId, type Surreal } from 'surrealdb';
 import { type Recipes, SEED } from './seed.ts';
@@ -395,4 +395,16 @@ export async function rehomeRecipes(db: Surreal, root: string): Promise<void> {
       await db.query(`UPDATE type::table($table) SET scope = $root + string::slice(scope, string::len($old)) WHERE ${under}`, { ...args, table, root });
   }
   await db.query('UPSERT $id SET path = $root', { id, root });
+}
+
+/** Fingerprint of a project folder: every top-level file except prose (*.md) — where config, lockfiles and version pins live. */
+export function projectFingerprint(folder: string): string {
+  let files: string[] = [];
+  try {
+    files = readdirSync(folder, { withFileTypes: true })
+      .filter(e => e.isFile() && !e.name.endsWith('.md'))
+      .map(e => e.name)
+      .sort();
+  } catch {}
+  return sourceFingerprint(folder, files);
 }

@@ -17,6 +17,7 @@ import {
   recipeHistory,
   recipeStale,
   sourceFingerprint,
+  projectFingerprint,
   resolveRecipe,
   rehomeRecipes,
   reviseRecipe,
@@ -207,6 +208,20 @@ describe('staleness', () => {
     expect((await loadRecipes(db, '/w', 'fp-1')).realTree).toEqual(learned);
   });
 
+
+  it('wired: a trial stamps the folder fingerprint itself; editing a top-level config file makes the step loader use the seed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stale-wired-'));
+    writeFileSync(join(dir, 'config.json'), '{"a":1}');
+    writeFileSync(join(dir, 'notes.md'), 'x');
+    const rev = { op: 'realTree', scope: dir, body: learned, expect: 0, reason: 'r', source: 'task:x' };
+    expect((await trialRecipe(db, { rev, folder: dir, probe: ['true'], trusted: false, consent: true })).adopted).toBe(true);
+    expect((await loadRecipes(db, dir, projectFingerprint(dir))).realTree).toEqual(learned);
+    writeFileSync(join(dir, 'notes.md'), 'prose edit');
+    expect(await recipeStale(db, 'realTree', dir, projectFingerprint(dir))).toBe(false);
+    writeFileSync(join(dir, 'config.json'), '{"a":2}');
+    expect(await recipeStale(db, 'realTree', dir, projectFingerprint(dir))).toBe(true);
+    expect((await loadRecipes(db, dir, projectFingerprint(dir))).realTree).toEqual(SEED.realTree);
+  });
   it('sourceFingerprint changes with a source file or tool version, not otherwise', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fp-'));
     writeFileSync(join(dir, 'lock'), 'a');

@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Surreal } from 'surrealdb';
-import { MACHINE, markRecipeVerified, type RecipeRevision, recipesElsewhere, resolveRecipe, reviseRecipe } from './store.ts';
+import { MACHINE, markRecipeVerified, projectFingerprint, type RecipeRevision, recipesElsewhere, resolveRecipe, reviseRecipe } from './store.ts';
 
 /**
  * RECIPE TRIALS — no new or changed recipe is adopted until it passed a trial.
@@ -116,7 +116,7 @@ export async function trialRecipe(db: Surreal, t: TrialInput): Promise<TrialResu
     const w = await reviseRecipe(db, { ...t.rev, body });
     if ("version" in w) {
       Object.assign(result, { adopted: true, version: w.version });
-      await markRecipeVerified(db, t.rev.op, t.rev.scope, t.fingerprint);
+      await markRecipeVerified(db, t.rev.op, t.rev.scope, t.fingerprint ?? projectFingerprint(t.folder));
     }
     else result.refused = 'refused' in w ? w.refused : `version conflict: now ${w.conflict.current}`;
   }

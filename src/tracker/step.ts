@@ -317,7 +317,7 @@ import {
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { runIngestPage } from './recipes/ingest.ts';
 import { runLearnPage, runRecipePage } from './recipes/pages.ts';
-import { loadRecipes } from './recipes/store.ts';
+import { loadRecipes, projectFingerprint } from './recipes/store.ts';
 import {
   allSkills,
   searchSkills,
@@ -8440,7 +8440,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       );
   }
   // Checkspace decides WHERE and HOW from the recipe store, as this folder sees it.
-  useRecipes(await loadRecipes(db, stepProjectRoot()));
+  useRecipes(await loadRecipes(db, stepProjectRoot(), projectFingerprint(stepProjectRoot())));
   let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
   if (task.state === 'validating') {
     const unproven = [...verified.values()].filter(
