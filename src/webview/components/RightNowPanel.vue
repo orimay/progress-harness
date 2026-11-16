@@ -522,7 +522,8 @@
       // fallback chain (up to active model), showing in colors disabled, timeout (with time) and
       // active." The host walks it (`chainTrace`); this only dresses each step, and the countdown
       // on a capped step ticks here off the same `now` as every other clock on the panel.
-      const chain = (props.lane.chains?.[role] ?? []).map(step => ({
+      // Switched-off steps are hidden: the user turned them off (user ask, 2026-11-16).
+      const chain = (props.lane.chains?.[role] ?? []).filter(step => step.state !== 'switchedOff').map(step => ({
         ...step,
         pair: `${step.profile} (${shortModel(step.model)})`,
         note: STEP_NOTE[step.state],
