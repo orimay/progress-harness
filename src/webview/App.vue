@@ -27,6 +27,7 @@
   import { acceptRecipes } from './recipes';
   import { acceptAutoRevisions } from './auto-revisions';
   import { acceptSlowChecks } from './slow-checks';
+  import { acceptLiveRuns } from './live-runs';
   import { busySubject } from './in-flight';
   import { acceptLinkedTask } from './linked-task';
   import { activeTab, focusedTaskId, openTab, showFolder, type TabName } from './nav';
@@ -152,6 +153,7 @@
       acceptAutoRevisions(ev.data);
       // Queued slow checks, one live board row each.
       acceptSlowChecks(ev.data);
+      acceptLiveRuns(ev.data);
       // One task a link opened that the snapshot does not carry (done or archived).
       acceptLinkedTask(ev.data);
       // Both board frames go through one door: a whole snapshot, or a patch on top of the last one

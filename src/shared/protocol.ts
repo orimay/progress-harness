@@ -654,6 +654,10 @@ export type WebviewIntentBody =
   | { type: 'loadAutoRevisions' }
   /** The board wants every queued slow check (live and lately settled). Answered by `slowChecks`. */
   | { type: 'loadSlowChecks' }
+  /** The board wants every live check run in the stuck control folder. Answered by `liveRuns`. */
+  | { type: 'loadLiveRuns' }
+  /** Write `overrule` / `stop` for one live check run; answered by a fresh `liveRuns`. */
+  | { type: 'controlLiveRun'; pid: number; word: 'overrule' | 'stop' }
   /** The user's own words, filed as a guidance message: triage splits them into index entries
    *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. `scope` =
    *  the scope tags the user picked (`all-work`, `question`, `lane/*`), added to every entry.
@@ -913,6 +917,8 @@ export type HostMessage =
   | { type: 'autoRevisions'; revisions: BoardAutoRevision[]; root: string }
   /** Queued slow checks, oldest first, answering `loadSlowChecks`. */
   | { type: 'slowChecks'; checks: BoardSlowCheck[]; root: string }
+  /** Live check runs, oldest first, answering `loadLiveRuns` / `controlLiveRun`. */
+  | { type: 'liveRuns'; runs: BoardLiveRun[]; root: string }
   /**
    * THE SELECTION THE TOGGLE WOULD ATTACH — pushed whenever it changes, and on `boot`. `null` when
    * no text editor holds a non-empty selection.
@@ -1556,6 +1562,14 @@ export interface BoardTask {
  * One check queued as slow on a pinned snapshot, as its board row shows it. `reason` = one line
  * on the last decision (marked slow and queued, retried, restarted, passed, reopened).
  */
+/** One live check run under the stuck runner, as its board row shows it. */
+export interface BoardLiveRun {
+  pid: number;
+  cmd: string;
+  cwd: string;
+  startedAt: number;
+}
+
 export interface BoardSlowCheck {
   task: string;
   cmd: string;

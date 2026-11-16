@@ -4,6 +4,7 @@
   import { computed, onMounted, ref } from 'vue';
   import { autoRevisionEvents, loadAutoRevisions } from '../auto-revisions';
   import SlowCheckRows from './SlowCheckRows.vue';
+  import LiveRunRows from './LiveRunRows.vue';
   import type { ActivityEvent, ActivityKind, ActivityLane } from '../../shared/protocol.ts';
   import { boardReady } from '../boot';
   import { renderMarkdown } from '../md';
@@ -205,6 +206,7 @@
       </button>
     </div>
 
+    <LiveRunRows />
     <SlowCheckRows />
 
     <!-- "Empty" is the normal state of a fresh window — but only once the board has actually read

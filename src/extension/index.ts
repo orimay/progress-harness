@@ -46,6 +46,8 @@ import {
 } from '../tracker/db/attachments.ts';
 import { openedConnection } from '../tracker/db/daemon.ts';
 import { slowCheckRows } from '../tracker/checkspace.ts';
+import { controlLiveRun, listLiveRuns } from '../tracker/stuck-control.ts';
+import { stuckControlDir } from './stuck-control-env.ts';
 import {
   clearStopRequest,
   createGuideDir,
@@ -962,6 +964,9 @@ async function stopOtherSessions(s: FolderSession): Promise<void> {
   await queueSnapshotPush();
 }
 
+/** Stuck control folder (set at activate): live check runs and the board's overrule/stop. */
+let liveRunDir = '';
+
 export function activate(context: vscode.ExtensionContext): void {
   // The root's own log, before anything else: the first lines of a run are the ones that explain a
   // board that never filled, and `buildSnapshot` — which also points it at the picked root — may be
@@ -976,6 +981,8 @@ function activateOwn(context: vscode.ExtensionContext): void {
   hostContext = context;
   log('activating');
   stopHeartbeat = startHeartbeat(join(hostStateDir(), 'heartbeats'), INSTANCE_ID, projectRootDir());
+  // Every check runner spawned from here lists its live run where the board reads and writes.
+  liveRunDir = stuckControlDir(hostStateDir());
   // Real vectors for anything this host writes or searches — a board capture must embed with the
   // same model a worker does, or it lands a zero vector no similarity search can ever rank.
   // Lazy inside: nothing is loaded until a code path actually embeds.
@@ -1619,6 +1626,11 @@ async function runIntent(
       return sendAutoRevisions(sender);
     case 'loadSlowChecks':
       return post(sender, { type: 'slowChecks', checks: slowCheckRows(projectRootDir()), root: projectRootDir() });
+    case 'controlLiveRun':
+      controlLiveRun(liveRunDir, msg.pid, msg.word);
+      return post(sender, { type: 'liveRuns', runs: listLiveRuns(liveRunDir), root: projectRootDir() });
+    case 'loadLiveRuns':
+      return post(sender, { type: 'liveRuns', runs: listLiveRuns(liveRunDir), root: projectRootDir() });
     case 'pinRecipe':
       return recipeChange(sender, `you ${msg.pinned ? 'pinned' : 'unpinned'} recipe ${msg.op}`, db =>
         setRecipePin(db, msg.op, msg.scope, msg.pinned));
