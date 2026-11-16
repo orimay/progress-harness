@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { SEED } from '../tracker/recipes/seed.ts';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -168,5 +170,36 @@ describe('research run lifecycle', () => {
     h.runs.start('task:p', record('r1'));
     expect(h.runs.running() + h.runs.queued()).toBe(1);
     h.runs.stopParent('task:p');
+  });
+});
+
+describe('research run must only read', () => {
+  function guarded(body: string) {
+    const { cmd, dir } = fakeCli(body);
+    const tree = mkdtempSync(join(tmpdir(), 'research-tree-'));
+    writeFileSync(join(tree, 'a.txt'), 'one\n');
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: tree });
+    execFileSync(SEED.vcs.name, ['add', '.'], { cwd: tree });
+    const outcomes: ResearchOutcome[] = [];
+    const runs = new ResearchRuns({
+      cwd: tree,
+      command: () => ({ cmd, args: [], env: { DIR: dir }, readOnlyRoot: tree }),
+      report: (_t, _id, outcome) => void outcomes.push(outcome),
+    });
+    return { runs, outcomes };
+  }
+
+  it('a run that only reads the tree keeps its answer', async () => {
+    const h = guarded('cat > /dev/null; cat a.txt');
+    h.runs.start('task:p', record('r1'));
+    await until(() => h.outcomes.length === 1);
+    expect(h.outcomes[0]).toEqual({ answer: 'one' });
+  });
+
+  it('a run that writes a file is failed by fingerprint mismatch', async () => {
+    const h = guarded('cat > /dev/null; echo x > new.txt; echo "the answer"');
+    h.runs.start('task:p', record('r1'));
+    await until(() => h.outcomes.length === 1);
+    expect(h.outcomes[0]).toMatchObject({ failed: expect.stringMatching(/fingerprint changed/) });
   });
 });

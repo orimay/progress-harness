@@ -6501,7 +6501,7 @@ const researchRuns = new ResearchRuns({
   cwd: process.cwd(),
   command: ({ taskId, record }) => {
     const { root, profile, model } = researchRoots.get(`${taskId}/${record.id}`)!;
-    return { ...researchCommand(profile, model), cwd: root };
+    return { ...researchCommand(profile, model), cwd: root, readOnlyRoot: root };
   },
   report: (taskId, id, outcome) => {
     const root = researchRoots.get(`${taskId}/${id}`)!.root;

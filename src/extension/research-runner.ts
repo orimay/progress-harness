@@ -16,6 +16,8 @@
  * already marks those records abandoned.
  */
 import { type ChildProcess, spawn } from '../shared/low-priority.ts';
+import { treeFootprint } from '../tracker/footprint.ts';
+import { readOnlyBreach } from '../tracker/held-readonly.ts';
 import type { Profile } from '../shared/protocol.ts';
 import type { ResearchRecord } from '../tracker/db/schema.ts';
 import { SEED } from '../tracker/recipes/seed.ts';
@@ -71,7 +73,7 @@ interface Job {
 export interface ResearchRunsOpts {
   cwd: string;
   /** What to spawn; `cwd` overrides the default one, so one cap can cover every folder. */
-  command: (job: Job) => SpawnCommand & { cwd?: string };
+  command: (job: Job) => SpawnCommand & { cwd?: string; readOnlyRoot?: string };
   report: (taskId: string, id: string, outcome: ResearchOutcome) => void;
   limit?: number;
   timeoutMs?: number;
@@ -116,7 +118,9 @@ export class ResearchRuns {
 
   private launch(job: Job): void {
     const key = `${job.taskId}/${job.record.id}`;
-    const { cmd, args, env, cwd = this.opts.cwd } = this.opts.command(job);
+    const { cmd, args, env, cwd = this.opts.cwd, readOnlyRoot } = this.opts.command(job);
+    // Read-only is proven, not trusted: a tree that moved during the run fails it (held-readonly.ts).
+    const before = readOnlyRoot ? treeFootprint(readOnlyRoot) : null;
     let child: ChildProcess;
     try {
       child = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
@@ -151,7 +155,8 @@ export class ResearchRuns {
             : code === 0 && out.trim()
               ? { answer: out.trim() }
               : { failed: errOut.trim() || out.trim() || `the run exited ${code} and said nothing` };
-        this.opts.report(job.taskId, job.record.id, outcome);
+        const breach = readOnlyRoot ? readOnlyBreach(before, treeFootprint(readOnlyRoot)) : undefined;
+        this.opts.report(job.taskId, job.record.id, breach ? { failed: `research must only read: ${breach}` } : outcome);
       }
       this.drain();
     };
