@@ -35,6 +35,7 @@
       <button
         :class="`${BTN.primary} ml-auto rounded-md px-2 py-1 text-[11px]`"
         :disabled="isBusy(controlKey('signInAccount', a.id))"
+        :aria-busy="isBusy(controlKey('signInAccount', a.id))"
         :title="isBusy(controlKey('signInAccount', a.id)) ? BUSY_TITLE : 'Opens your browser to sign this account back in.'"
         @click="send({ type: 'signInAccount', accountId: a.id })"
       >
