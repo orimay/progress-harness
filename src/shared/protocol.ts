@@ -2058,7 +2058,8 @@ export interface ParallelView {
   lanes?: number;
   lanesWhy?: string;
   /** One entry per task lane running now. */
-  taskLanes: { taskId: string; summary?: string }[];
+  /** startedAt: ISO time this lane's current task was dispatched. */
+  taskLanes: { taskId: string; summary?: string; startedAt?: string }[];
   weave: {
     /** Tasks waiting to land, oldest first. */
     queue: string[];

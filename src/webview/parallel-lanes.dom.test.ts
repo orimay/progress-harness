@@ -130,3 +130,30 @@ describe('parallel lanes on the board', () => {
     expect(c.querySelector('[data-lanes-why]')).toBeNull();
   });
 });
+
+describe('per-lane elapsed timers', () => {
+  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const lanes = (taskLanes: LaneState['parallel'] extends infer P ? P extends { taskLanes: infer T } ? T : never : never) =>
+    ({ lane: { ...EMPTY_BOARD.lane, parallel: { on: true, lanes: 3, taskLanes, weave: { queue: [], held: [] } } }, agents: [], tasks: [], counts: EMPTY_BOARD.counts });
+  const elapsed = (c: Element) =>
+    Object.fromEntries([...c.querySelectorAll('[data-task-lane]')].map(r => [r.getAttribute('data-task-lane'), r.querySelector('[data-lane-elapsed]')?.textContent?.trim() ?? null]));
+
+  it('two lanes started apart each show their own time; an idle lane shows none', () => {
+    const c = render(RightNowPanel, { props: lanes([{ taskId: 'aaa1', startedAt: ago(125) }, { taskId: 'bbb2', startedAt: ago(10) }]) as never }).container;
+    const e = elapsed(c);
+    expect(e.aaa1).toMatch(/^2m 0\ds$/);
+    expect(e.bbb2).toMatch(/^(9|1\d)s$/);
+    expect(e.idle).toBeNull();
+  });
+
+  it('a worker card shows time from its own start; a lane that switches task restarts', async () => {
+    const r = render(RightNowPanel, {
+      props: { ...lanes([{ taskId: 'aaa1', startedAt: ago(300) }]), agents: [{ name: 'w1', role: 'task', alive: true, taskId: 'aaa1', startedAt: ago(300) }] } as never,
+    });
+    expect(elapsed(r.container).aaa1).toMatch(/^(4m 5\d|5m 0\d)s$/);
+    await r.rerender({ ...lanes([{ taskId: 'ccc3', startedAt: ago(3) }]), agents: [{ name: 'w2', role: 'task', alive: true, taskId: 'ccc3', startedAt: ago(3) }] } as never);
+    const e = elapsed(r.container);
+    expect(e.aaa1).toBeUndefined();
+    expect(e.ccc3).toMatch(/^\ds$/);
+  });
+});

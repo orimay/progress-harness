@@ -441,6 +441,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * `deps.spawn` and cleared after it returns — the subjects `enforceClaim` checks on every live event.
    */
   const running = new Map<string, TaskRecord>();
+  /** When each running task's lane started it (ISO) — the board's per-lane timer. */
+  const laneStarted = new Map<string, string>();
   /** Tasks we have already signalled about, so a burst of live events signals once, not once per
    *  event. Cleared with `running`. */
   const signalled = new Set<string>();
@@ -1021,6 +1023,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       const claimed = await claimForDispatch(db, next);
       const childrenBefore = await countChildren(db, next);
       running.set(key, claimed);
+      laneStarted.set(key, new Date().toISOString());
       signalled.delete(key);
       setState(TaskState.working, `task worker on ${[...running.keys()].join(', ')}`);
       // The worker runs beside this loop, so the next free lane is filled now; its end calls `drain`.
@@ -1126,6 +1129,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       outcome = await spawnInLane(next);
     } catch (err) {
       running.delete(key);
+      laneStarted.delete(key);
       heldUntil = Date.now() + UNATTENDED_HOLD_MS;
       await unclaim(db, claimed, next);
       const why = err instanceof Error ? err.message : String(err);
@@ -1135,6 +1139,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       return;
     }
     running.delete(key);
+    laneStarted.delete(key);
     if (stopped) return;
     // Kept claimed: the stand-in picks the same task up as the in-progress one, first. The capped
     // run got no turn, so it is not a dispatch: counted, it can put the task at the cap and hide
@@ -1211,6 +1216,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       taskLanes: [...running.entries()].map(([taskId, t]) => ({
         taskId,
         ...(t.summary && { summary: t.summary }),
+        ...(laneStarted.has(taskId) && { startedAt: laneStarted.get(taskId) }),
       })),
       weave: {
         queue: [...weaveLane.queue],

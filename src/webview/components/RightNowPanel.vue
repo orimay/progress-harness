@@ -469,10 +469,10 @@
   const taskSlots = computed(() => {
     const p = parallel.value;
     if (!p?.on) return [];
-    const busy: { taskId: string; summary?: string }[] = [...p.taskLanes];
+    const busy: { taskId: string; summary?: string; startedAt?: string }[] = [...p.taskLanes];
     for (const a of props.agents) {
       if (a.role === 'task' && a.alive && a.taskId && !busy.some(l => l.taskId === a.taskId)) {
-        busy.push({ taskId: a.taskId, ...(a.taskSummary && { summary: a.taskSummary }) });
+        busy.push({ taskId: a.taskId, ...(a.taskSummary && { summary: a.taskSummary }), ...(a.startedAt && { startedAt: a.startedAt }) });
       }
     }
     const n = Math.max(p.lanes ?? 0, busy.length);
@@ -1030,6 +1030,7 @@
           >
             <span :class="ui.workerName()">Lane {{ t.slot }}</span>
             <span :class="ui.does()">{{ t.taskId ? `${t.taskId}${t.summary ? ` · ${t.summary}` : ''}` : 'idle' }}</span>
+            <span v-if="t.taskId && t.startedAt" data-lane-elapsed :title="`This lane started its task at ${t.startedAt}.`">{{ runningFor(t.startedAt, now) }}</span>
           </div>
           <div
             v-for="a in l.agents"
@@ -1042,6 +1043,12 @@
               v-if="l.role === 'task' && slotOf(a.taskId)"
               :class="ui.workerName()"
               >Lane {{ slotOf(a.taskId) }}</span
+            >
+            <span
+              v-if="l.role === 'task' && slotOf(a.taskId) && a.alive && a.startedAt"
+              data-lane-elapsed
+              :title="`This worker started at ${a.startedAt}.`"
+              >{{ runningFor(a.startedAt, now) }}</span
             >
             <span
               :class="ui.dot({ alive: a.alive, supervised: !!l.supervision })"
