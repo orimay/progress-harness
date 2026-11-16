@@ -35,9 +35,9 @@ const judge = (says: string) => {
 };
 const askTimes = () => (existsSync(asks) ? readFileSync(asks, 'utf8').trim().split('\n').map(Number) : []);
 const dir = () => mkdtempSync(join(tmpdir(), 'stuck-run-'));
-/** Spins 8 threads (a loaded machine starves one) for `ms`, then exits 0; `ms` 0 = forever. */
+/** Spins 2 threads (one may starve below the busy share on a loaded machine) for `ms`, then exits 0; `ms` 0 = forever. */
 const spin = (ms: number, body = '') =>
-  `node -e "const{Worker}=require('worker_threads');const ws=[];for(let i=0;i<7;i++)ws.push(new Worker('for(;;){}',{eval:true}));const end=Date.now()+${ms || 1e12};let n=0;while(Date.now()<end){${body}}process.exit(0)"`;
+  `node -e "const{Worker}=require('worker_threads');const ws=[];for(let i=0;i<1;i++)ws.push(new Worker('for(;;){}',{eval:true}));const end=Date.now()+${ms || 1e12};let n=0;while(Date.now()<end){${body}}process.exit(0)"`;
 
 /** Stand-in for the board: writes `say` into the control file of the first run that appears. */
 function user(say: string) {
