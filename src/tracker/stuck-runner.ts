@@ -38,9 +38,17 @@ function judgeBy(cmd: string | undefined, cwd: string, extra: () => object, afte
   return async (snap: unknown): Promise<Verdict> => {
     if (!cmd) return 'stuck';
     const input = JSON.stringify({ ...extra(), signals: snap });
-    const r = spawnSync(cmd, { shell: true, cwd, input, encoding: 'utf8', timeout: 120_000 });
+    const ask = () => spawnSync(cmd, { shell: true, cwd, input, encoding: 'utf8', timeout: 120_000 }).stdout ?? '';
+    const model = cmd === DEFAULT_JUDGE;
+    const ok = () => {
+      const out = ask();
+      // A failed or empty model call is no verdict; only a clear `stuck` answer may stop a run.
+      return model ? !/\bstuck\b/i.test(out) || /\bworking\b/i.test(out) : /\bworking\b/i.test(out);
+    };
+    // One `stuck` answer from the model can be a slip; stop only when a second ask agrees.
+    const working = ok() || (model && ok());
     after(); // the user may have overruled or stopped while the judge thought
-    return /\bworking\b/i.test(r.stdout ?? '') ? 'working' : 'stuck';
+    return working ? 'working' : 'stuck';
   };
 }
 
