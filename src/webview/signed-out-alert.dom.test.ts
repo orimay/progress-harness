@@ -28,6 +28,17 @@ describe('signed-out alert', () => {
     expect(send).toHaveBeenCalledWith({ type: 'signInAccount', accountId: 'work' });
   });
 
+  it('Dismiss hides it until the account signs in and out again', async () => {
+    const { container, getByText, rerender } = render(SignedOutAlert, { props: { dev: dev('out'), send: vi.fn() } });
+    await fireEvent.click(getByText('Dismiss'));
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await rerender({ dev: dev('out'), send: vi.fn() });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await rerender({ dev: dev('in'), send: vi.fn() });
+    await rerender({ dev: dev('out'), send: vi.fn() });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('me@work');
+  });
+
   it('renders nothing while every account is signed in', () => {
     const { container } = render(SignedOutAlert, { props: { dev: dev('in'), send: vi.fn() } });
     expect(container.querySelector('[role="alert"]')).toBeNull();
