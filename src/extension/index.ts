@@ -2025,7 +2025,21 @@ async function refreshAuthStatuses(): Promise<void> {
     }
     // A logged-out account is worth a line in the log the first time it is seen that way: it is
     // the reason every run under it will fail, and the log is where that is looked for afterwards.
-    if (after.state === 'out' && before !== 'out') {
+    // Profiles are shared by every folder and window, so is the "already warned" flag: one toast per
+    // sign-out across all windows, cleared when the account signs back in (user ask, 2026-11-16).
+    const warnedKey = `signedOutWarned:${acc.backend}\0${dir}`;
+    if (after.state === 'in') void hostContext?.globalState.update(warnedKey, undefined);
+    // An account whose every profile is switched off runs nothing, so its sign-out is no news.
+    const off = new Set(loadDisabledProfiles());
+    const bound = loadProfiles().filter(p => p.backend === acc.backend && (p.configDir ?? '') === dir);
+    const inUse = bound.length === 0 || bound.some(p => !off.has(p.name));
+    if (
+      after.state === 'out' &&
+      before !== 'out' &&
+      inUse &&
+      !hostContext?.globalState.get<boolean>(warnedKey)
+    ) {
+      void hostContext?.globalState.update(warnedKey, true);
       log(
         `the ${backendOf(acc.backend).label} account in ${dir || "the CLI's own config"} is signed OUT — workers and judges running as it will answer "Not logged in". Sign it in from the Profiles panel.`,
       );
@@ -3234,6 +3248,8 @@ async function runnableFor(
   s.limitSkip[lane] = undefined;
   // ONE LINE PER STAND-IN RUN, not one per cap: which account is being spent, on whose behalf, and
   // that the user configured it. This is the sentence that keeps a fallback from being silent.
+  // A switched-off step is the user's own choice, not news: its hop is not logged (user ask, 2026-11-16).
+  if (choice.why === 'switchedOff') return { assignment: choice.assignment, trace };
   const line = `the ${lane} lane is running ${choice.assignment.profile.name} (${choice.assignment.model}) instead of ${choice.fellBackFrom} — ${choice.reason}`;
   log(`${what} [${lane}] ${line}`);
   s.activity.record({ kind: 'lane', lane, text: line });
