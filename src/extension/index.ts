@@ -2014,6 +2014,15 @@ async function refreshAuthStatuses(): Promise<void> {
       log(
         `the ${backendOf(acc.backend).label} account in ${dir || "the CLI's own config"} is signed OUT — workers and judges running as it will answer "Not logged in". Sign it in from the Profiles panel.`,
       );
+      // The log alone went unseen while nothing ran for hours (2026-11-16): say it where the user is.
+      void vscode.window
+        .showWarningMessage(
+          `progress-harness: ${acc.label} is signed out — lanes bound to it cannot run.`,
+          'Sign in',
+        )
+        .then(pick => {
+          if (pick === 'Sign in') void signInAccount(acc.id);
+        });
     }
   }
   // The accounts live in the 5-second config cache, so a changed answer has to drop it or the

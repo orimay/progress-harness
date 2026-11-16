@@ -31,6 +31,7 @@
   import { acceptLinkedTask } from './linked-task';
   import { activeTab, focusedTaskId, openTab, showFolder, type TabName } from './nav';
   import { STATUS_PILL, STATUS_TEXT } from './status-palette';
+  import SignedOutAlert from './components/SignedOutAlert.vue';
   import { handleTaskRefClick } from './task-refs';
   import { HEADER_PILL_TITLE, isReady, NAV_TABS, tabBadge, type Tone } from './useBoard';
 
@@ -391,6 +392,10 @@
           </div>
         </div>
       </header>
+      <SignedOutAlert
+        :dev="snapshot.dev"
+        :send="send"
+      />
 
       <nav
         :class="ui.nav()"
