@@ -15,6 +15,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -261,6 +262,25 @@ const alive = (pid: number): boolean => {
 };
 
 /**
+ * Removes a lane dir; a transient failure (ENOTEMPTY while something still writes in it) is
+ * retried, then the dir is moved aside and removed later. Never throws: a leftover temp dir must
+ * not fail the lane.
+ */
+export function removeLaneDir(root: string): void {
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    return;
+  } catch {}
+  try {
+    const aside = `${root}.trash-${process.pid}-${Date.now()}`;
+    renameSync(root, aside);
+    try {
+      rmSync(aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {}
+  } catch {}
+}
+
+/**
  * Tears down and removes every lane space of `projectDir` whose owning process is gone — a lane
  * killed mid-run. Spaces of a live process are its running lanes and are left alone.
  */
@@ -271,7 +291,7 @@ export function cleanOrphanSpaces(projectDir: string, keep?: (task: string) => b
     // A recipe that can bring a space back in line keeps it for its task's resume.
     if (typeof recipe === 'object' && recipe.reuse && owner.task && keep?.(owner.task)) continue;
     if (typeof recipe === 'object') runStep(recipe.teardown, join(root, 'space'), projectDir);
-    rmSync(root, { recursive: true, force: true });
+    removeLaneDir(root);
     cleaned.push(root);
   }
   return cleaned;
@@ -440,14 +460,23 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
     const since = landed.length;
     // Any recipe step failing is a switch-off trigger, like a broken hand-back.
     const must = (name: string, cmd: string) => {
-      const r = runStep(cmd, space, opts.projectDir);
+      let r = runStep(cmd, space, opts.projectDir);
       if (r.ok) return;
+      // Setup and reuse fail transiently under load: clear the half-made space, try once more.
+      let first = '';
+      if (name === 'setup' || name === 'reuse') {
+        first = r.out.trim();
+        if (name === 'setup') removeLaneDir(space);
+        r = runStep(cmd, space, opts.projectDir);
+        if (r.ok) return;
+      }
+      const out = first && first !== r.out.trim() ? `${first}\n\nRetry:\n\n${r.out.trim()}` : r.out.trim();
       reportHandBackFailure(
         opts.projectDir,
-        `Task ${task.id}: recipe ${name} step failed.\n\n${r.out.trim()}`,
+        `Task ${task.id}: recipe ${name} step failed${first ? ' twice' : ''}.\n\n${out}`,
         opts.fileRepairTask,
       );
-      throw new Error(`lane ${name} failed for ${task.id}: ${r.out.trim()}`);
+      throw new Error(`lane ${name} failed for ${task.id}: ${out}`);
     };
     // Teardown failing still switches off, but the change already landed: no throw.
     const teardown = () => {
@@ -589,7 +618,7 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       }
       teardown();
     } finally {
-      if (!keep) rmSync(root, { recursive: true, force: true });
+      if (!keep) removeLaneDir(root);
     }
   };
 
