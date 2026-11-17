@@ -260,7 +260,15 @@ export async function parkFinding(
   text: string,
   kind: FindingKind,
   taskContext?: RecordId<'task'>,
-): Promise<MessageRecord> {
+): Promise<MessageRecord & { folded?: true }> {
+  // Audit issue 10: the supervisor parked one "worker spawn ENOENT" report five times. A report
+  // identical to one triage has not consumed yet (waiting, held, or autoaccepted) folds into it;
+  // once processed, a repeat files anew.
+  const [same] = await db.query<[MessageRecord[]]>(
+    `SELECT * FROM message WHERE author = 'agent' AND processed_at = NONE AND finding_kind = $kind AND string::trim(text) = $text LIMIT 1`,
+    { kind, text: text.trim() },
+  );
+  if (same?.[0]) return { ...same[0], folded: true };
   const { autoaccept } = await readFindingSettings(db);
   return insertMessage(db, text, undefined, 'agent', taskContext, { kind, approved: autoaccept });
 }

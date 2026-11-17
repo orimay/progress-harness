@@ -4561,7 +4561,9 @@ async function runPark(db: Surreal, state: StepState): Promise<number> {
   const message = await parkFinding(db, state.text.trim(), kind as FindingKind, taskContext);
   const sid = shortId(message.id);
   console.log(
-    message.approved_at === undefined
+    message.folded
+      ? `✓ already parked as msg:${sid} (${kind}) — same report is not triaged yet; folded in, nothing new filed. Carry on with your own task.`
+      : message.approved_at === undefined
       ? `✓ parked msg:${sid} (${kind}) — waiting for user to approve it for triage. Carry on with your own task.`
       : `✓ parked msg:${sid} (${kind}) — autoaccept is on, so it is queued for triage. Carry on with your own task.`,
   );
