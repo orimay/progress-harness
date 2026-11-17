@@ -164,15 +164,73 @@ describe("a validator's verdict", () => {
     expect((await readTask(db, task)).state).toBe('done');
   });
 
-  it("does not apply to the builder's own completion", async () => {
-    const task = await insertTask(
-      db,
-      { title: 'fix a flaky test', summary: 'fix a flaky test', verify: 'it no longer flakes' },
-      { embedding: ZERO_EMBEDDING },
-    );
-    const done = await step(db, complete(shortId(task.id), 'the flaky test is fixed'));
-    expect(done.code).toBe(0);
-    expect((await readTask(db, task)).state).toBe('validating');
+  describe('a flake task', () => {
+    const flakeTask = (db: Surreal, tags: string[] = []): Promise<TaskRecord> =>
+      tags.length
+        ? insertTask(
+            db,
+            { title: 'watch test fails sometimes', summary: 'watch test fails sometimes', tags },
+            { embedding: ZERO_EMBEDDING },
+          )
+        : insertTask(
+            db,
+            { title: 'fix a flaky test', summary: 'fix a flaky test', verify: 'it no longer flakes' },
+            { embedding: ZERO_EMBEDDING },
+          );
+    const capture = (sid: string): unknown => ({
+      page: 'progress',
+      task: sid,
+      text: '[finding] flake failure: watch.test.ts expected 3 to be 2',
+    });
+
+    it('one green run is refused', async () => {
+      const task = await flakeTask(db);
+      await step(db, capture(shortId(task.id)));
+      const done = await step(db, complete(shortId(task.id), 'the flaky test is fixed', 'exit 0, 12 passed in one run'));
+      expect(done.code).not.toBe(0);
+      expect(done.out.join('\n')).toContain('clean runs');
+      expect((await readTask(db, task)).state).not.toBe('validating');
+    });
+
+    it('with no captured failure is refused', async () => {
+      const task = await flakeTask(db);
+      const done = await step(db, complete(shortId(task.id), 'fixed', '10/10 runs passed'));
+      expect(done.code).not.toBe(0);
+      expect(done.out.join('\n')).toContain('flake failure:');
+    });
+
+    it('9 of 10 runs is refused', async () => {
+      const task = await flakeTask(db);
+      await step(db, capture(shortId(task.id)));
+      const done = await step(db, complete(shortId(task.id), 'fixed', '9/10 runs passed'));
+      expect(done.code).not.toBe(0);
+    });
+
+    it('tagged flake but not worded so is gated too', async () => {
+      const task = await flakeTask(db, ['flake']);
+      const done = await step(db, complete(shortId(task.id), 'fixed', 'exit 0, 12 passed in one run'));
+      expect(done.code).not.toBe(0);
+      expect(done.out.join('\n')).toContain('flake failure:');
+    });
+
+    it('with captured failure and 10 clean runs passes builder then validator', async () => {
+      const task = await flakeTask(db);
+      const sid = shortId(task.id);
+      await step(db, capture(sid));
+      expect((await step(db, complete(sid, 'fixed', '10/10 runs passed'))).code).toBe(0);
+      expect((await readTask(db, task)).state).toBe('validating');
+      expect((await step(db, complete(sid, 're-ran', '10 clean runs, exit 0'))).code).toBe(0);
+      expect((await readTask(db, task)).state).toBe('done');
+    });
+
+    it('validator with one green run is refused', async () => {
+      const task = await flakeTask(db);
+      const sid = shortId(task.id);
+      await step(db, capture(sid));
+      expect((await step(db, complete(sid, 'fixed', '10/10 runs passed'))).code).toBe(0);
+      expect((await step(db, complete(sid, 're-ran', 'exit 0, 12 passed in one run'))).code).not.toBe(0);
+      expect((await readTask(db, task)).state).toBe('validating');
+    });
   });
 
   describe("after the builder recorded every criterion with the 'ac' page", () => {

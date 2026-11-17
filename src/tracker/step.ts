@@ -2417,6 +2417,8 @@ const UNMEASURED =
 /** A failure explained away as chance — the word a validator's verdict may use only with a logged
  *  reason (the complete page's flake gate). */
 const FLAKE = /\bflak(e|es|ed|y|iness)\b/i;
+/** Clean runs a flake task's completion must report before it moves on. */
+const FLAKE_CLEAN_RUNS = 10;
 
 /** The reason this per-AC entry does not count as a verification, or undefined if it does. */
 function acCheckProblem(entry: AcCheck): string | undefined {
@@ -8378,6 +8380,41 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     }
     await updateTaskFields(db, task.id, { files });
     task.files = files;
+  }
+  // ─── A flake task needs its failure captured and N clean runs ──────────────────────────────
+  // One green run was taken as proof a flake was gone, and the failure it fixed was never written
+  // down. A task tagged or worded flake — builder or validator — needs both before it moves on.
+  const flakeTask =
+    (task.tags ?? []).some(t => FLAKE.test(t)) ||
+    FLAKE.test([task.title, task.summary, task.verify ?? ''].join('\n'));
+  if (flakeTask) {
+    const captured = (task.work_log ?? []).some(e => /\[finding\] flake failure:\s*\S/i.test(e));
+    const prose = [
+      state.evidence,
+      ...[...verified.values()].flatMap(c => [c.checked, c.result]),
+    ].join('\n');
+    const cleanRuns = (): boolean => {
+      for (const m of prose.matchAll(/\b(\d+)\s*\/\s*(\d+)\s+(?:clean\s+)?runs?\b/gi))
+        if (m[1] === m[2] && Number(m[1]) >= FLAKE_CLEAN_RUNS) return true;
+      for (const m of prose.matchAll(/\b(\d+)\s+clean\s+runs?\b/gi))
+        if (Number(m[1]) >= FLAKE_CLEAN_RUNS) return true;
+      return false;
+    };
+    const gaps = [
+      captured
+        ? ''
+        : `Log the failure it fixes: {"page":"progress","task":"${sid}","text":"[finding] flake failure: <test> — <the failure message it printed>"}.`,
+      cleanRuns()
+        ? ''
+        : `Run the test ${FLAKE_CLEAN_RUNS}+ times and state it in evidence or an acChecks result as "${FLAKE_CLEAN_RUNS}/${FLAKE_CLEAN_RUNS} runs" or "${FLAKE_CLEAN_RUNS} clean runs".`,
+    ].filter(Boolean);
+    if (gaps.length)
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: a flake task needs its captured failure and ${FLAKE_CLEAN_RUNS} clean runs; one green run proves nothing.`,
+        gaps.join('\n'),
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
   }
   // ─── A validator's "flake" needs a recorded reason ─────────────────────────────────────────
   // Measured 2026-10-03 (msg 6iav0l36): a validator saw a test fail, could not reproduce it, and
