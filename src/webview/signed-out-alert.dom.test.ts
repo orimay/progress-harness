@@ -28,15 +28,16 @@ describe('signed-out alert', () => {
     expect(send).toHaveBeenCalledWith({ type: 'signInAccount', accountId: 'work' });
   });
 
-  it('Dismiss hides it until the account signs in and out again', async () => {
-    const { container, getByText, rerender } = render(SignedOutAlert, { props: { dev: dev('out'), send: vi.fn() } });
+  it('Dismiss asks the host to remember it, and a dismissed account shows nothing', async () => {
+    const send = vi.fn();
+    const { getByText } = render(SignedOutAlert, { props: { dev: dev('out'), send } });
     await fireEvent.click(getByText('Dismiss'));
+    expect(send).toHaveBeenCalledWith({ type: 'dismissSignedOut', accountId: 'work' });
+    cleanup();
+    const gone = dev('out') as unknown as { accounts: { alertDismissed?: boolean }[] };
+    gone.accounts[0]!.alertDismissed = true;
+    const { container } = render(SignedOutAlert, { props: { dev: gone as unknown as BoardSnapshot['dev'], send } });
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    await rerender({ dev: dev('out'), send: vi.fn() });
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    await rerender({ dev: dev('in'), send: vi.fn() });
-    await rerender({ dev: dev('out'), send: vi.fn() });
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('me@work');
   });
 
   it('renders nothing while every account is signed in', () => {

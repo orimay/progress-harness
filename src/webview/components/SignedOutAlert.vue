@@ -2,9 +2,10 @@
   /**
    * SIGNED-OUT ACCOUNTS, ON EVERY TAB. A signed-out account stops every lane bound to it, and a log
    * line or a pill on the Profiles tab went unseen while nothing ran for hours (2026-11-16). This
-   * sits above every tab once per sign-out: Dismiss hides it until that account signs in and out again.
+   * sits above every tab once per sign-out: Dismiss is kept by the host, so it holds in every panel
+   * and window until that account signs in and out again.
    */
-  import { computed, reactive, watchEffect } from 'vue';
+  import { computed } from 'vue';
   import type { BoardSnapshot } from '../../shared/protocol';
   import { BTN } from '../hierarchy';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
@@ -12,16 +13,10 @@
 
   const props = defineProps<{
     dev: BoardSnapshot['dev'] | undefined;
-    send: (msg: { type: 'signInAccount'; accountId: string }) => void;
+    send: (msg: { type: 'signInAccount' | 'dismissSignedOut'; accountId: string }) => void;
   }>();
 
-  const dismissed = reactive(new Set<string>());
-  const signedOut = computed(() => (props.dev?.accounts ?? []).filter(a => a.auth === 'out'));
-  const out = computed(() => signedOut.value.filter(a => !dismissed.has(a.id)));
-  // Signed back in: the next sign-out alerts again.
-  watchEffect(() => {
-    for (const id of dismissed) if (!signedOut.value.some(a => a.id === id)) dismissed.delete(id);
-  });
+  const out = computed(() => (props.dev?.accounts ?? []).filter(a => a.auth === 'out' && !a.alertDismissed));
 </script>
 
 <template>
@@ -49,9 +44,11 @@
       </button>
       <button
         :class="`${BTN.secondary} rounded-md px-2 py-1 text-[11px]`"
+        :disabled="isBusy(controlKey('dismissSignedOut', a.id))"
+        :aria-busy="isBusy(controlKey('dismissSignedOut', a.id))"
         aria-label="Dismiss — hide this alert until the account signs out again"
-        title="Hides this alert until the account signs out again."
-        @click="dismissed.add(a.id)"
+        title="Hides this alert in every window until the account signs out again."
+        @click="send({ type: 'dismissSignedOut', accountId: a.id })"
       >
         Dismiss
       </button>

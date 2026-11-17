@@ -1782,6 +1782,10 @@ async function runIntent(
       return tabs().setView(msg.root, msg.view, msg.task);
     case 'signInAccount':
       return signInAccount(msg.accountId);
+    case 'dismissSignedOut':
+      await hostContext?.globalState.update(dismissedKey(msg.accountId), true);
+      invalidateConfigSection();
+      return queueSnapshotPush();
     case 'stopOtherSessions':
       return stopOtherSessions(s);
     case 'stopWorker':
@@ -1984,11 +1988,15 @@ function peekAuth(a: { backend: string; configDir?: string }): AuthStatus | unde
   return authFor(a.backend)?.peek(a.configDir ?? '');
 }
 
+/** Global, like the warned flag: one dismiss holds in every panel and window until the next sign-out. */
+const dismissedKey = (accountId: string) => `signedOutDismissed:${accountId}`;
+
 /** The accounts as discovered, each carrying the last probe's answer. */
 function accountsWithAuth(): DiscoveredAccount[] {
   return discoverAccounts().map(acc => {
     const status = peekAuth(acc);
-    return status ? { ...acc, auth: status.state, authWhy: status.why } : acc;
+    const alertDismissed = hostContext?.globalState.get<boolean>(dismissedKey(acc.id)) === true;
+    return status ? { ...acc, auth: status.state, authWhy: status.why, alertDismissed } : acc;
   });
 }
 
@@ -2028,7 +2036,10 @@ async function refreshAuthStatuses(): Promise<void> {
     // Profiles are shared by every folder and window, so is the "already warned" flag: one toast per
     // sign-out across all windows, cleared when the account signs back in (user ask, 2026-11-16).
     const warnedKey = `signedOutWarned:${acc.backend}\0${dir}`;
-    if (after.state === 'in') void hostContext?.globalState.update(warnedKey, undefined);
+    if (after.state === 'in') {
+      void hostContext?.globalState.update(warnedKey, undefined);
+      void hostContext?.globalState.update(dismissedKey(acc.id), undefined);
+    }
     // An account whose every profile is switched off runs nothing, so its sign-out is no news.
     const off = new Set(loadDisabledProfiles());
     const bound = loadProfiles().filter(p => p.backend === acc.backend && (p.configDir ?? '') === dir);

@@ -171,6 +171,8 @@ export interface DiscoveredAccount {
   auth?: 'in' | 'out' | 'unknown';
   /** Why `auth` is `unknown` — for the row's tooltip. Never set for in/out. */
   authWhy?: string;
+  /** The signed-out alert was dismissed for this sign-out; cleared when the account signs back in. */
+  alertDismissed?: boolean;
 }
 
 /** LEGACY, read once and never written: `progressHarness.roles`, the single binding a lane had
@@ -815,6 +817,7 @@ export type WebviewIntentBody =
    *  logged-out account needs, and without it the only way back in was to add a second account
    *  with the same name or to open a terminal. */
   | { type: 'signInAccount'; accountId: string }
+  | { type: 'dismissSignedOut'; accountId: string }
   | { type: 'stopOtherSessions' }
   /** "Use this account": the one act that creates a profile. It names a DISCOVERED account by id
    *  and nothing else — no typed name, no backend to declare — and the host derives the whole
