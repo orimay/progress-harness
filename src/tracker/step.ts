@@ -305,7 +305,7 @@ import {
 } from './dx-notes.ts';
 import { embeddingText } from './embed.ts';
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
-import { clampOutput, isNoOpCheck } from './gate.ts';
+import { clampOutput, isNoOpCheck, vacuousCheck } from './gate.ts';
 import { GUIDE_HOW, guideFor, listGuides, runGuidesPage, shownPath } from './guides.ts';
 import {
   ensureParallelResearch,
@@ -8175,6 +8175,17 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         '(apostrophe or backtick inside quoted argument, or a `\\` escape JSON does not define) — ' +
         'object arrived valid, just one field shorter. Do not re-quote it on command line: write it with ' +
         'python json.dumps into file and send it on stdin, where no shell quoting applies — `guide step - < payload.json`.',
+      '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+    );
+  }
+  // Vacuous gate (task 2o58r458g5h46gghuifb): absence-only or foreign-log checks pass whatever
+  // ran. Ahead of the per-AC gate so its reason is named, not a generic "no run-based proof".
+  // Validator approval goes through this same page, so this covers approve too.
+  const vacuousRefusal = vacuousCheck(state.check);
+  if (vacuousRefusal !== undefined) {
+    return promptError(
+      { ...acEcho, evidence: state.evidence },
+      `check "${state.check}" proves nothing on its own: ${vacuousRefusal}.`,
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }

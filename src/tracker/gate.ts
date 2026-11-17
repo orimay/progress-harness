@@ -283,3 +283,29 @@ export function clampOutput(output: string, n = 20): string {
   if (lines.length <= n) return output;
   return `${lines.slice(0, n).join('\n')}\n… (${lines.length - n} more line(s))`;
 }
+
+/**
+ * The vacuous rule: A CHECK THAT CAN ONLY PASS PROVES NOTHING ON ITS OWN.
+ *
+ * Two shapes passed review while proving nothing (q6ci, awdp): `! grep -q X /tmp/shared.log`
+ * asserts only an absence, so it holds whatever ran — a missing file, an empty log, the wrong
+ * build all pass it. And a check that reads a temp log it never wrote reads some other run's
+ * output, not this one. Returns the reason, or `undefined` for a check that can fail on the work.
+ * Temp paths are `/tmp` and `$TMPDIR` only: `/var/folders` is where test projects and lane spaces
+ * live, so it is a working tree, not a shared log.
+ */
+const TEMP_PATH = /^(?:\/tmp\/|\/private\/tmp\/|\$\{?TMPDIR\}?\/)/;
+
+export function vacuousCheck(cmd: string): string | undefined {
+  const branches = parseBranches(cmd).filter(b => b.length > 0 && !isTrivialBranch(b));
+  if (branches.length > 0 && branches.every(b => b[0] === '!'))
+    return 'it only asserts an absence (every step is negated), so it passes whatever ran — add a positive read of what the work produced';
+  const written = new Set<string>();
+  for (const m of cmd.matchAll(/(?:\d*>>?|&>|\btee(?:\s+-a)?)\s*["']?([^\s"';|&)]+)/g)) written.add(m[1]);
+  const foreign = branches
+    .flatMap(b => b.slice(1))
+    .find(t => TEMP_PATH.test(t) && !written.has(t));
+  if (foreign !== undefined)
+    return `it reads ${foreign}, a temp file this check never writes — that is another run's output; write the log in the same check or read the source`;
+  return undefined;
+}
