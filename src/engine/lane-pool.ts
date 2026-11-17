@@ -194,6 +194,8 @@ interface SpaceOwner {
   project?: string;
   pid?: number;
   task?: string;
+  /** The validator rejected this space's change: kept for its task's next run, never torn down by it. */
+  rejected?: boolean;
 }
 
 /**
@@ -246,10 +248,23 @@ function deadSpaces(projectDir: string): { root: string; owner: SpaceOwner }[] {
     } catch {
       continue;
     }
-    if (owner.project === projectDir && typeof owner.pid === 'number' && !alive(owner.pid) && !inUse(root))
+    if (owner.project === projectDir && (owner.rejected || (typeof owner.pid === "number" && !alive(owner.pid))) && !inUse(root))
       out.push({ root, owner });
   }
   return out;
+}
+
+/** The rejected space kept for `task`, if one exists and no live process works in it. */
+function keptRejected(projectDir: string, task: string): { root: string; owner: SpaceOwner } | undefined {
+  for (const name of readdirSync(tmpdir())) {
+    if (!name.startsWith(LANE_PREFIX)) continue;
+    const root = join(tmpdir(), name);
+    try {
+      const owner: SpaceOwner = JSON.parse(readFileSync(join(root, 'owner.json'), 'utf8'));
+      if (owner.project === projectDir && owner.task === task && owner.rejected) return { root, owner };
+    } catch {}
+  }
+  return undefined;
 }
 
 const alive = (pid: number): boolean => {
@@ -288,6 +303,8 @@ export function cleanOrphanSpaces(projectDir: string, keep?: (task: string) => b
   const recipe = loadRecipe(projectDir);
   const cleaned: string[] = [];
   for (const { root, owner } of deadSpaces(projectDir)) {
+    // A rejected change waits in its space for its task's next run while that task is live.
+    if (owner.rejected && owner.task && keep?.(owner.task)) continue;
     // A recipe that can bring a space back in line keeps it for its task's resume.
     if (typeof recipe === 'object' && recipe.reuse && owner.task && keep?.(owner.task)) continue;
     if (typeof recipe === 'object') runStep(recipe.teardown, join(root, 'space'), projectDir);
@@ -443,9 +460,13 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       return;
     }
     // A space a killed lane left for this task is taken back and brought in line (recipe `reuse`).
-    const left = isolated.reuse
-      ? deadSpaces(opts.projectDir).find(d => d.owner.task === task.id)
-      : undefined;
+    // A space whose change the validator rejected is resumed as is: the work in it is not redone.
+    const rejected = keptRejected(opts.projectDir, task.id);
+    const left =
+      rejected ??
+      (isolated.reuse
+        ? deadSpaces(opts.projectDir).find(d => d.owner.task === task.id)
+        : undefined);
     const root = left?.root ?? mkdtempSync(join(tmpdir(), LANE_PREFIX));
     // Owner record: a lane killed with its process leaves this behind for `cleanOrphanSpaces`.
     writeFileSync(
@@ -486,8 +507,8 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
     };
     let keep = false;
     try {
-      if (left) must('reuse', isolated.reuse!);
-      else must('setup', isolated.setup);
+      if (left && isolated.reuse) must('reuse', isolated.reuse);
+      else if (!left) must('setup', isolated.setup);
       emit('task', task.id, 'start');
       try {
         await opts.spawn(task, space);
@@ -501,7 +522,12 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
       const approved = await judge(task, space);
       if (approved === false) {
         results.push(verdict({ id: task.id, cwd: space }, false));
-        teardown();
+        // Keep the rejected change: the task's next run resumes this space instead of redoing it.
+        writeFileSync(
+          join(root, 'owner.json'),
+          JSON.stringify({ project: opts.projectDir, task: task.id, rejected: true }),
+        );
+        keep = true;
         return;
       }
       // A refused land leaves the source as it was; the task reruns from the source as it is now.

@@ -360,6 +360,34 @@ describe('runLanes weave lane', () => {
     expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('orig\n');
   });
 
+  it('rejected lane edit is kept for the next run of its task, then lands', async () => {
+    const dir = withFiles(project(PASSING));
+    const seen: string[] = [];
+    const spawn = async (task: LaneTask, cwd: string) => {
+      const f = join(cwd, 'a.txt');
+      seen.push(readFileSync(f, 'utf8'));
+      if (seen.length === 1) writeFileSync(f, 'a\n');
+    };
+    const tasks = [{ id: 'a', tags: ['ui'] }];
+    await runLanes({ projectDir: dir, wanted: 2, tasks, spawn, validate: async () => false });
+    const [r] = await runLanes({ projectDir: dir, wanted: 2, tasks, spawn, validate: async () => true });
+    expect(seen).toEqual(['orig\n', 'a\n']);
+    expect(r.approved).toBe(true);
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('a\n');
+  });
+
+  it('a kept rejected space is not taken by another task', async () => {
+    const dir = withFiles(project(PASSING));
+    const seen: string[] = [];
+    const spawn = async (task: LaneTask, cwd: string) => {
+      seen.push(readFileSync(join(cwd, 'a.txt'), 'utf8'));
+      if (task.id === 'a') writeFileSync(join(cwd, 'a.txt'), 'a\n');
+    };
+    await runLanes({ projectDir: dir, wanted: 2, tasks: [{ id: 'a', tags: ['ui'] }], spawn, validate: async () => false });
+    await runLanes({ projectDir: dir, wanted: 2, tasks: [{ id: 'b', tags: ['ui'] }], spawn, validate: async () => true });
+    expect(seen).toEqual(['orig\n', 'orig\n']);
+  });
+
   it('a landing does not touch a lane space whose worker is mid-edit', async () => {
     const dir = withFiles(project(PASSING));
     const seeds = new Map<string, string[]>();

@@ -1228,6 +1228,7 @@ async function briefText(
           writingRule,
           rulesEditableRule,
           imageRule,
+          ...parallelBlocks(root, 'validate'),
           'Never edit task prose. Never ask user directly. Return with verdict.',
         ].join('\n')
       : resume
