@@ -396,6 +396,45 @@ describe('the validate lane serves its own queue', () => {
   });
 });
 
+describe('a validate run that ends without a verdict', () => {
+  it('keeps the id with a reason when the row is still `validating`', async () => {
+    const lines: string[] = [];
+    let runs = 0;
+    const sup = createValidateSupervisor({
+      spawn: async (_id, started) => {
+        started?.();
+        runs++;
+        return ValidateSpawn.worked;
+      },
+      taskState: async () => 'validating',
+      onState: (_s, detail) => lines.push(detail),
+    });
+    sup.start();
+    sup.enqueue('task:a');
+    await settle();
+    expect(runs).toBe(1);
+    expect(sup.pending()).toBe(1);
+    expect(lines.some(l => l.includes('task:a ended without a verdict'))).toBe(true);
+    await sup.stop();
+  });
+
+  it('drops the id once the run moved the row', async () => {
+    let state = 'validating';
+    const sup = createValidateSupervisor({
+      spawn: async () => {
+        state = 'done';
+        return ValidateSpawn.worked;
+      },
+      taskState: async () => state,
+    });
+    sup.start();
+    sup.enqueue('task:a');
+    await settle();
+    expect(sup.pending()).toBe(0);
+    await sup.stop();
+  });
+});
+
 describe('a validator only runs while its task is `validating`', () => {
   it('asks the worker to stop once the row has left `validating`', async () => {
     const running = deferred();

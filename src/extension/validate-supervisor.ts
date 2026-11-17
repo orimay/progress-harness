@@ -512,6 +512,16 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
         continue;
       }
       if (outcome === ValidateSpawn.stalled || outcome === ValidateSpawn.rerouted) continue;
+      // A RUN CANNOT END SILENTLY: `worked` only says the validator left a footprint. Row still
+      // `validating` means no verdict was filed — keep the id, say why, run it again after a wait.
+      if (deps.taskState && (await deps.taskState(next).catch(() => undefined)) === 'validating') {
+        waiting.set(next, Date.now() + NO_RULING_WAIT_MS);
+        setState(
+          ValidateState.working,
+          `${next} ended without a verdict — runs again in ${waitInWords(NO_RULING_WAIT_MS)}`,
+        );
+        continue;
+      }
       // Done with this one whatever the verdict was: the validate worker's job is to report, and a
       // report it stands behind is not a reason to re-run it.
       drop();
