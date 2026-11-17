@@ -82,6 +82,8 @@ export interface Vcs {
   changedSince: string[];
   /** argv printing one file as it was before commit `{rev}`; `{path}` is root-relative. Exits non-zero when absent there. */
   parentFile: string[];
+  /** argv printing commit `{rev}`'s commit time in unix seconds. Empty → fix age is not checked. */
+  commitTime?: string[];
   /** Environment added to every call: no prompts, no locks. */
   env: Record<string, string>;
 }
@@ -195,6 +197,7 @@ export const SEED: Recipes = {
     ],
     changedSince: ['git', 'log', '--since=@{since}', '--name-only', '--format='],
     parentFile: ['git', 'show', '{rev}^:{path}'],
+    commitTime: ['git', 'show', '-s', '--format=%ct', '{rev}'],
     env: { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
   },
 };

@@ -330,6 +330,8 @@ import {
 import {
   acProof,
   correctedCheck,
+  fixCommitsIn,
+  fixPredates,
   READ_EXCEPTIONS,
   readsWrittenFile,
   unprovableAcs,
@@ -8582,6 +8584,19 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     let written: Set<string> | undefined;
     const gaps: string[] = [];
     for (const v of verified.values()) {
+      if (v.exception === 4) {
+        // Audit issue 6: a red step read from a commit older than the task credits someone
+        // else's fix to this task. The named fix commit must postdate the task's creation.
+        const vcs = activeRecipes().vcs;
+        const revs = fixCommitsIn(v.checked ?? '', vcs);
+        const why = revs.length
+          ? revs.map(r => fixPredates(stepProjectRoot(), r, msOf(task.created_at), vcs)).find(Boolean)
+          : 'names no fix commit (`' + vcs.name + ' show <c>^:<path>`)';
+        if (why) {
+          gaps.push(`AC ${v.ac} ${why}`);
+          continue;
+        }
+      }
       if (confirmedBy.has(v.ac) || trackerSeen.has(v.ac) || acProof(v.checked, check) === undefined)
         continue;
       if (task.state === 'validating' ? v.judged?.trim() : v.exception === 1) continue;
@@ -10227,6 +10242,9 @@ async function runRedGreen(db: Surreal, state: StepState): Promise<number> {
     );
   const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
   if (!task) return promptError(page, `task "${state.task}" not found.`, 'Check short id.', '{"help":"red-green"}');
+  const old = fixPredates(stepProjectRoot(), state.fix, msOf(task.created_at), activeRecipes().vcs);
+  if (old)
+    return promptError(page, `refused: ${old}.`, 'Name the commit that holds this task\'s own fix, then rerun red-green.', '{"help":"red-green"}');
   let proof: RedGreen;
   try {
     proof = proveRedGreen(stepProjectRoot(), state.fix, state.check, files);

@@ -53,7 +53,7 @@ beforeEach(async () => {
   writeFileSync(join(root, 'pre', 'src.txt'), 'broken\n');
   process.env.GUIDE_PROJECT_ROOT = root;
   // Parent version of a file = pre/<path>; the revision is not needed by this fake history.
-  useRecipes({ ...SEED, vcs: { ...SEED.vcs, parentFile: ['cat', 'pre/{path}'] } });
+  useRecipes({ ...SEED, vcs: { ...SEED.vcs, parentFile: ['cat', 'pre/{path}'], commitTime: ['node', '-e', 'console.log(Math.floor(Date.now() / 1000) + 60)'] } });
   ({ db } = await createMemDb());
   task = await insertTask(db, { title: 'fix src', summary: 'fix src' }, { embedding: ZERO_EMBEDDING });
 });
@@ -87,6 +87,14 @@ describe('red-green page', () => {
     const r = await step({ page: 'red-green', task: shortId(task.id), fix: 'c1', check: TEST, files: ['src.txt'] });
     expect(r.code).not.toBe(0);
     expect(r.out).toMatch(/fails with the fix/i);
+  });
+
+  it('refuses a fix commit older than the task', async () => {
+    useRecipes({ ...SEED, vcs: { ...SEED.vcs, parentFile: ['cat', 'pre/{path}'], commitTime: ['echo', '1600000000'] } });
+    const r = await step({ page: 'red-green', task: shortId(task.id), fix: 'c1', check: TEST, files: ['src.txt'] });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toMatch(/older than this task/);
+    expect(await notes()).not.toMatch(/\[red-green\]/);
   });
 
   it('asks for the missing fields', async () => {

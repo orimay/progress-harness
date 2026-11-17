@@ -344,4 +344,62 @@ describe('each criterion needs its own proof', () => {
     for (const text of [rule, criteria])
       expect(text).not.toMatch(new RegExp(`\\b(${[...KNOWN_TOOLS, 'npm'].join('|')})\\b`, 'i'));
   });
+
+  const redStep = (rev: string, read = `! ${SEED.vcs.name} show ${rev}^:fact.md | grep -q 'new fact'`) =>
+    step(db, {
+      page: 'complete',
+      task: sid,
+      request: 'the user asked for this change; ran the product and saw it do exactly that',
+      guides: ['lane'],
+      files: [],
+      evidence: 'ran it',
+      check: `${RUNS} && ${read}`,
+      acChecks: [
+        {
+          ac: 1,
+          checked: RUNS,
+          result: 'exit 0, suite ran in 80s',
+          reachedFrom: 'src/extension/index.ts activate → code under test',
+          accepted: 'ran it from the product entry point and saw it work',
+          acceptedBy: 'run',
+        },
+        {
+          ac: 2,
+          checked: read,
+          result: 'exit 0, pre-fix file lacks new fact',
+          reachedFrom: 'src/extension/index.ts activate → code under test',
+          accepted: 'ran it from the product entry point and saw it work',
+          acceptedBy: 'run',
+          exception: 4,
+        },
+      ],
+    });
+  const commit = (msg: string, date?: string) => {
+    writeFileSync(join(ROOT, 'fact.md'), `${msg}\n`);
+    const env = date ? { ...process.env, GIT_COMMITTER_DATE: date } : process.env;
+    execSync(`${VCS_CMD} commit -qam ${msg}${date ? ` --date=${date}` : ''}`, { cwd: ROOT, env });
+    return execSync(`${SEED.vcs.name} rev-parse --short HEAD`, { cwd: ROOT, encoding: 'utf8' }).trim();
+  };
+
+  it('builder: exception-4 read of a fix older than the task is refused', async () => {
+    const old = commit('older', '2021-01-01T00:00:00');
+    const r = await redStep(old);
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('older than this task');
+    expect(r.out).toContain(old);
+    expect(await stateOf(db, task.id)).not.toBe('validating');
+  });
+
+  it('builder: exception-4 read of a fix made after the task started passes', async () => {
+    const fresh = commit('fresh');
+    const r = await redStep(fresh);
+    expect(r.code).toBe(0);
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  it('builder: exception-4 read naming no resolvable commit is refused', async () => {
+    const r = await redStep('0000000');
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('0000000');
+  });
 });

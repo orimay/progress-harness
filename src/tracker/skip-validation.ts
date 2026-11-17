@@ -163,6 +163,36 @@ export function workerWrittenFiles(root: string, sinceMs: number | undefined, vc
   return out;
 }
 
+/** Fix commits an exception-4 read names: `<vcs> show <rev>^:<path>`. */
+export function fixCommitsIn(checked: string, vcs: Vcs = SEED.vcs): string[] {
+  const out: string[] = [];
+  for (const branch of parseBranches(checked)) {
+    const words = branch.filter(w => w !== '!');
+    if (words[0] !== vcs.name || words[1] !== 'show') continue;
+    for (const w of words.slice(2)) {
+      const m = /^([^\s:^~-][^\s:^~]*)[\^~]/.exec(w);
+      if (m) out.push(m[1]!);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Why a fix commit cannot be the task's own: older than the task (`sinceMs`), or not resolvable.
+ * Commit time is whole seconds, so compare in seconds; undefined = fine, or recipe has no read.
+ */
+export function fixPredates(root: string, rev: string, sinceMs: number, vcs: Vcs = SEED.vcs): string | undefined {
+  const [cmd, ...args] = (vcs.commitTime ?? []).map(a => a.replaceAll('{rev}', rev));
+  if (!cmd) return undefined;
+  const r = spawnSync(cmd, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...vcs.env } });
+  const sec = Number(String(r.stdout ?? '').trim().split('\n').pop());
+  if (r.error || r.status !== 0 || !Number.isFinite(sec) || sec <= 0) return `fix commit ${rev} is not a commit in this project`;
+  const started = Math.floor(sinceMs / 1000);
+  if (sec < started)
+    return `fix commit ${rev} (${new Date(sec * 1000).toISOString()}) is older than this task (${new Date(started * 1000).toISOString()}) — it is not this task's change`;
+  return undefined;
+}
+
 /** The first file in `written` that `checked` names as an argument, if any. */
 export function readsWrittenFile(checked: string, written: Set<string>): string | undefined {
   for (const branch of parseBranches(checked))
