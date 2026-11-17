@@ -8681,9 +8681,14 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // A check learnt SLOW runs off the lane, on a pinned snapshot of this exact tree — see
   // checkspace.ts. The task waits deferred; a re-sent complete on the same tree takes the result.
   const pinFootprint = assembledRun ? null : treeFootprint(root);
+  // A validator on a tree that moved since the builder's stamp re-runs the check: an earlier pass
+  // of this task ran on another tree, and approving on it approves work nobody re-checked.
+  const reusesTaskPass =
+    task.state !== 'validating' ||
+    (pinFootprint !== null && task.footprint === formatFootprint(pinFootprint));
   const pinned = pinFootprint
     ? (pinnedResult(root, state.check, formatFootprint(pinFootprint)) ??
-      passedRunForTask(root, task.id.toString(), state.check))
+      (reusesTaskPass ? passedRunForTask(root, task.id.toString(), state.check) : null))
     : null;
   if (
     !assembledRun &&

@@ -225,6 +225,41 @@ describe('slow check queued on pinned snapshot', () => {
   );
 
   it(
+    'a validator verdict on a tree that moved since the stamp re-runs the check, never reuses the old pass',
+    async () => {
+      const task = await queueReady();
+      expect(
+        await judgeUntil(db, async () => (await getTask(db, task.id))?.state === 'validating'),
+      ).toBe(true);
+      // Another lane breaks the work after the builder's stamp.
+      vcs(root, 'rm', '-q', 'ready');
+      vcs(root, 'commit', '-m', 'other lane removes ready');
+      const verdict = await step(db, {
+        page: 'complete',
+        files: [],
+        task: shortId(task.id),
+        request: 'tool passes → ran it on the current tree',
+        evidence: 'the fake tool passed',
+        check: CHECK,
+        acChecks: [
+          {
+            ac: 1,
+            checked: CHECK,
+            result: 'exited 0 after sleeping, ready file found',
+            reachedFrom: 'src/extension/index.ts activate → code under test',
+            accepted: 'ran the tool → it passed',
+            acceptedBy: 'run',
+          },
+        ],
+      });
+      expect(verdict.out).toContain('NOT completed');
+      expect((await getTask(db, task.id))?.state).toBe('validating');
+      expect(runs()).toBe(3);
+    },
+    slow(60_000),
+  );
+
+  it(
     'a re-sent complete after a pass completes from the stored result, not a new queue',
     async () => {
       const task = await queueReady();
