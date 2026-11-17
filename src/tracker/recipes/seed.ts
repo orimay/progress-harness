@@ -80,6 +80,8 @@ export interface Vcs {
   uncommitted: string[][];
   /** argv printing files named by commits since `{since}` (unix seconds), one per line. */
   changedSince: string[];
+  /** argv printing one file as it was before commit `{rev}`; `{path}` is root-relative. Exits non-zero when absent there. */
+  parentFile: string[];
   /** Environment added to every call: no prompts, no locks. */
   env: Record<string, string>;
 }
@@ -192,6 +194,7 @@ export const SEED: Recipes = {
       ['git', 'ls-files', '--others', '--exclude-standard'],
     ],
     changedSince: ['git', 'log', '--since=@{since}', '--name-only', '--format='],
+    parentFile: ['git', 'show', '{rev}^:{path}'],
     env: { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
   },
 };

@@ -201,6 +201,12 @@ describe('a validator proves a past red step by reading the pre-fix revision', (
     expect(system).toMatch(/never .*pre-fix file.*working/i);
   });
 
+  it('routes a red-before-fix claim through the red-green page, which reruns it in a copy', async () => {
+    const { system } = await spawn(claude, 'validate', 'task:eee556');
+    expect(system).toContain('{"page":"red-green"');
+    expect(system).toMatch(/passes without the fix.*refused/i);
+  });
+
   it('stays out of the task worker brief', async () => {
     const { system } = await spawn(claude, 'task', 'task:fff666');
     expect(system).not.toContain(`${SEED.vcs.name} show <c>^`);

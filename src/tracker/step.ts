@@ -1,3 +1,4 @@
+import { proveRedGreen, type RedGreen } from './red-green.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
@@ -785,6 +786,8 @@ interface StepState {
    *  its `files` — what the premise check watches (see tracker/premise.ts). `handoff`: files and
    *  line ranges the worker already read (`path:from-to`), carried in the entry for the successor. */
   files?: string[];
+  /** `red-green` only: the fix commit whose parent holds the pre-fix files. */
+  fix?: string;
   /** `park` only: what the finding reports — one of `FINDING_KINDS`. */
   kind?: string;
   /** `findings` only: parked findings the user approves into triage / dismisses, takes an
@@ -1087,6 +1090,7 @@ const StepSchema = Type.Object(
     retiredNotes: Type.Optional(Type.Boolean()),
     premise: Type.Optional(Type.Literal('holds')),
     files: Type.Optional(Type.Array(Type.String())),
+    fix: Type.Optional(Type.String()),
     kind: Type.Optional(Type.String()),
     approve: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     dismiss: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
@@ -1525,6 +1529,7 @@ const PAGE_FIELDS = {
   ],
   'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge', 'confirm'],
   'discovery': ['task', 'text', 'ruling'],
+  'red-green': ['task', 'fix', 'check', 'files'],
   'state': ['task', 'to', 'fromUser'],
   'reject': ['task', 'acGaps', 'reason'],
   'session-status': [],
@@ -10156,6 +10161,36 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
 const RULING_WORDING = /\b(user[- ]rul(ing|e)|standing[- ]rul(ing|e))\b/i;
 
 /** `discovery` — log a finding: onto a task's dx_notes, or standalone into the context table. */
+/** Task mu0nxkk1kqnhzibp1bam: red before the fix proven by a run in a throwaway copy, never a read. */
+async function runRedGreen(db: Surreal, state: StepState): Promise<number> {
+  const page = { page: 'red-green' };
+  const files = state.files ?? [];
+  if (!state.task || !state.fix || !state.check || files.length === 0)
+    return promptError(
+      page,
+      'red-green needs "task", "fix", "check" and "files".',
+      'Send: {"page":"red-green","task":"<id>","fix":"<fix commit>","check":"<test command>","files":["<source file the fix changed>"]} — "files" = fixed source only, never the test file.',
+      '{"help":"red-green"}',
+    );
+  const task = await findTaskByShortId(db, state.task.replace(/^task:⟨?|⟩$/g, ''));
+  if (!task) return promptError(page, `task "${state.task}" not found.`, 'Check short id.', '{"help":"red-green"}');
+  let proof: RedGreen;
+  try {
+    proof = proveRedGreen(stepProjectRoot(), state.fix, state.check, files);
+  } catch (e) {
+    return promptError(page, `red-green could not run: ${(e as Error).message}`, 'Fix the recipe or the fields, then resend.', '{"help":"red-green"}');
+  }
+  const tail = (r: { output: string }) => r.output.split('\n').slice(-3).join(' | ');
+  console.log(`red   (without fix ${state.fix}): exit ${proof.red.exitCode} — ${tail(proof.red)}`);
+  if (proof.green) console.log(`green (with fix): exit ${proof.green.exitCode} — ${tail(proof.green)}`);
+  if (!proof.ok)
+    return promptError(page, `refused: ${proof.refusal}.`, 'Write a test that fails on the pre-fix source, then rerun red-green.', '{"help":"red-green"}');
+  const line = `[red-green] \`${state.check}\` red without fix ${state.fix} (exit ${proof.red.exitCode}, files ${files.join(', ')}), green with it (exit 0).`;
+  await updateTaskFields(db, task.id, { dx_notes: task.dx_notes ? `${task.dx_notes}\n${line}` : line });
+  console.log(`✓ recorded on ${shortId(task.id)}: ${line}`);
+  return 0;
+}
+
 async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
   if (!state.text || state.text.trim() === '') {
     console.log(stepLine({ page: 'discovery' }));
@@ -16968,6 +17003,12 @@ const HELP_TOPICS: Record<string, string> = {
     '"acknowledge":true} takes it off Progress board WITHOUT deleting it, and\n' +
     '{"page":"note","acknowledge":true} (no id) reads acknowledged ones back.',
 
+  'red-green':
+    'Prove a test was red before the fix and is green with it, by a run. "fix": fix commit,\n' +
+    '"check": test command, "files": fixed source files (never the test). Tree is copied to a\n' +
+    'throwaway folder, files put back at their version before the fix, test must FAIL; fixed files\n' +
+    'back, test must PASS. Refused when test passes without the fix. Recorded on the task.',
+
   'discovery':
     'Log finding onto task\'s dx_notes or shared context table. "text": "<the finding>"\n' +
     'and optional "task": "<short-id>" to attach it there.\n' +
@@ -17272,6 +17313,7 @@ const HELP_TOPICS: Record<string, string> = {
   'recipe':
     'RECIPES = how and where checks run (which files copied, what runs in real tree, what failure\n' +
     'means wrong place). Stored per folder, versioned, every write passes trial first.\n' +
+    'LIST: {"page":"recipe"} → ops stored for this folder.\n' +
     'READ: {"page":"recipe","op":"<op>"} → current body, version, history.\n' +
     'REVISE: {"page":"recipe","op":"<op>","recipe":<body>,"expect":<version you read>,"reason":"<why>","trial":["<argv>"]}\n' +
     '  No "expect" or stale one → refused; read again, decide again.\n' +
@@ -18060,6 +18102,7 @@ function runHelp(state: StepState): number {
         'Spawn research run beside your task (only context you hand it), read its answer',
       ],
       ['discovery', 'Log finding'],
+      ['red-green', 'Prove test red without fix, green with it (runs in throwaway copy)'],
       ['delete', 'Remove task + subtree'],
       ['context', 'Read shared context table (find finding by its words)'],
       ['topic', 'Per-tag index of reusable context — file standing rule, read tag back'],
@@ -18806,6 +18849,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'question': runQuestion,
   'note': runNote,
   'discovery': runDiscovery,
+  'red-green': runRedGreen,
   'state': runState,
   'reject': runReject,
   'session-status': runSessionStatus,

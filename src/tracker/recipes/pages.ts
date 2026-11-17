@@ -1,6 +1,7 @@
 import type { Surreal } from 'surrealdb';
 import { GUIDE_OP, guideWriteProblem } from '../guides.ts';
 import {
+  listRecipes,
   pinRecipe,
   recipeHistory,
   recipesElsewhere,
@@ -101,7 +102,12 @@ export async function runRecipePage(
   s: RecipePageInput,
 ): Promise<number> {
   const op = s.op?.trim();
-  if (!op) return refuse('"op" missing.', 'Send: {"page":"recipe","op":"<operation>"} to read it.');
+  if (!op) {
+    const ops = [...new Set((await listRecipes(db, root)).map(h => h.op))];
+    console.log(ops.length ? `Ops stored here: ${ops.join(', ')}` : 'No ops stored here yet.');
+    console.log('Read one: {"page":"recipe","op":"<op>"}. New op: {"page":"learn"}.');
+    return 0;
+  }
   const cur = await resolveRecipe(db, op, root);
 
   if (s.pin !== undefined) {

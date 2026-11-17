@@ -40,6 +40,20 @@ afterEach(async () => {
 
 const read = async (op = 'fakeOp') => (await step({ page: 'recipe', op })).out;
 
+describe('recipe page without op', () => {
+  it('lists stored ops so agent can pick one', async () => {
+    await step({ page: 'learn', op: 'fakeOp', recipe: 'v1', reason: 'r', trial: tool('ok.sh', 0) });
+    const r = await step({ page: 'recipe' });
+    expect(r.out).toContain('fakeOp');
+    expect(r.out).toContain('"op"');
+  });
+
+  it('empty store still points at learn', async () => {
+    const r = await step({ page: 'recipe' });
+    expect(r.out).toMatch(/learn/);
+  });
+});
+
 describe('learn page', () => {
   it('records a new op through a passing trial; read shows it', async () => {
     const r = await step({ page: 'learn', op: 'fakeOp', recipe: { cmd: ['a'] }, reason: 'found x', trial: tool('ok.sh', 0) });
