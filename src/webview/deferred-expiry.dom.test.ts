@@ -87,7 +87,14 @@ describe('the deferral badge', () => {
     vi.setSystemTime(new Date(2026, 9, 4, 8, 0));
     const until = new Date(2026, 9, 4, 9, 0);
     render(TaskRow, { props: { task: task(until), send: () => {} } });
-    const time = until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const time = until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     expect(screen.getByText(/^deferred until/).textContent).toBe(`deferred until ${time}`);
+  });
+
+  it('shows an evening deferral in 24-hour time, never as 07:00 PM', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 9, 4, 7, 17));
+    render(TaskRow, { props: { task: task(new Date(2026, 9, 4, 19, 0)), send: () => {} } });
+    expect(screen.getByText(/^deferred until/).textContent).toBe('deferred until 19:00');
   });
 });

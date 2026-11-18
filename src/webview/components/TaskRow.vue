@@ -840,6 +840,8 @@
         ...(at.toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' }),
         hour: '2-digit',
         minute: '2-digit',
+        // 24-hour: en-US printed 19:00 as "07:00 PM", which read as a morning deferral long overdue.
+        hourCycle: 'h23',
       });
       const when = [until ? `until ${until}` : '', deferred.on ? `on ${deferred.on}` : '']
         .filter(Boolean)
