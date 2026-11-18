@@ -218,6 +218,11 @@ describe('where a task is standing', () => {
     expect(stopOfTask(task({ id: 'a', state: 'open', held: true }))).toBe('blocked');
   });
 
+  it('puts a deferred open task at Blocked, not Ready: no lane can take it before the deferral ends', () => {
+    const deferred = { until: '2026-11-18T18:00:00Z', on: null, reason: 'after reload' };
+    expect(stopOfTask(task({ id: 'a', state: 'open', deferred } as never))).toBe('blocked');
+  });
+
   it('names a stop that exists for every task the board can carry', () => {
     const keys = new Set<string>(FLOW_STOPS.map(s => s.key));
     for (const state of ['open', 'blocked', 'in_progress', 'validating', 'done'] as const) {

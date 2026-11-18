@@ -583,7 +583,9 @@ export function stopOfTask(task: BoardTask): keyof BoardCounts | null {
   // `blocked` is a BOARD state, never a tracker one: the tracker says `open` and the board works
   // out that something is in the way. Both spellings land here, and so does an open row the router
   // holds back (an ancestor's question, a defer) — the same rule the Tasks view paints it by.
-  if (task.state === 'blocked' || task.held || task.ready === false) return 'blocked';
+  // A deferred task is out of the serve order, so it carries neither `held` nor `ready`: without
+  // this it fell through to Ready to work while no lane could take it (2026-11-18).
+  if (task.state === 'blocked' || task.held || task.ready === false || task.deferred) return 'blocked';
   return 'open';
 }
 
