@@ -56,3 +56,16 @@ export async function preloadFolders(
     await read(root).catch(() => undefined);
   }
 }
+
+/**
+ * A TRACKER WRITE IN ONE FOLDER: the opened folder repaints; a folder not open has its whole board
+ * re-read behind, so its last read stays current and a switch to it paints the live state at once
+ * (user, 2026-11-24). A failed background read is dropped: the switch reads it as before.
+ */
+export async function onFolderWrite(
+  active: boolean,
+  io: { paint: () => Promise<unknown>; readBehind: () => Promise<unknown> },
+): Promise<void> {
+  if (active) await io.paint();
+  else await io.readBehind().catch(() => undefined);
+}

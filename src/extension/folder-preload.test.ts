@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
 import type { BoardSnapshot } from '../shared/protocol.ts';
-import { preloadFolders, switchBoard } from './folder-board.ts';
+import { onFolderWrite, preloadFolders, switchBoard } from './folder-board.ts';
 
 /**
  * BACKGROUND PRELOAD: once the opened folder has painted, every other tab is read without being
@@ -68,5 +68,26 @@ describe('preloadFolders', () => {
     const read: string[] = [];
     await preloadFolders([A], A, async root => void read.push(root));
     expect(read).toEqual([]);
+  });
+});
+
+describe('onFolderWrite', () => {
+  it('a write in the opened folder repaints it; no background read', async () => {
+    const calls: string[] = [];
+    await onFolderWrite(true, { paint: async () => void calls.push('paint'), readBehind: async () => void calls.push('behind') });
+    expect(calls).toEqual(['paint']);
+  });
+
+  it('a write in a folder not open re-reads its whole board, so a switch shows it current', async () => {
+    const last = new Map<string, BoardSnapshot>([[B, board(B)]]);
+    const fresh = { ...board(B), tasks: [{ id: `${B}:new`, ask: 'y', state: 'open' as const, origin: 'user' as const }] };
+    await onFolderWrite(false, { paint: async () => { throw new Error('painted a hidden folder'); }, readBehind: async () => void last.set(B, fresh) });
+    const shown = switchBoard(last.get(B), board(B, true));
+    expect(shown.trackerPending).toBeFalsy();
+    expect(shown.tasks.map(t => t.id)).toEqual([`${B}:new`]);
+  });
+
+  it('a failed background read is swallowed', async () => {
+    await expect(onFolderWrite(false, { paint: async () => undefined, readBehind: async () => { throw new Error('x'); } })).resolves.toBeUndefined();
   });
 });

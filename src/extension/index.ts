@@ -124,7 +124,7 @@ import { cachedFor } from './config-cache.ts';
 import { type EditorSelection, selectionView, withEditorSelection } from './editor-selection.ts';
 import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
-import { failedBoard, mayPaint, preloadFolders, switchBoard } from './folder-board.ts';
+import { failedBoard, mayPaint, onFolderWrite, preloadFolders, switchBoard } from './folder-board.ts';
 import { fileCapture } from './folder-capture.ts';
 import { editorFileFor, readLocalImage } from './local-image.ts';
 import {
@@ -6582,8 +6582,11 @@ function scheduleLivePush(s: FolderSession): void {
     // than run per row event, unlike the claim check above: one `step` writes several rows and the
     // lane only needs to look once at the settled result.
     s.validateSupervisor?.wake();
-    if (isActive(s)) void queueSnapshotPush();
-    else void refreshTabQuestions(s);
+    if (!isActive(s)) void refreshTabQuestions(s);
+    void onFolderWrite(isActive(s), {
+      paint: () => queueSnapshotPush(),
+      readBehind: () => timedRead(s.root, 0, () => buildSnapshot(s), 'background'),
+    });
   }, LIVE_PUSH_DEBOUNCE_MS);
 }
 
