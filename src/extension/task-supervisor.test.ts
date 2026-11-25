@@ -70,10 +70,10 @@ function settle(ms = 400): Promise<void> {
 }
 
 /** Poll a condition inside the test only — the code under test is never polled by this. */
-async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
+async function until(cond: () => boolean | Promise<boolean>, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + slow(ms);
   while (Date.now() < deadline) {
-    if (cond()) return;
+    if (await cond()) return;
     await settle(25);
   }
 }
@@ -2006,9 +2006,13 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     };
     return { log, spawn };
   };
+  /** The board tasks the supervisor filed itself (a broken recipe files a repair task). */
+  const repairTasks = async () =>
+    (await db.query<[{ id: unknown }[]]>("SELECT id FROM task WHERE verify CONTAINS 'Recipe self-test passes'"))[0];
   const run = async (projectDir: string, tags: string[][]) => {
     for (const [i, t] of tags.entries())
       await insertTask(db, { title: `lane task ${i}`, summary: `l${i}`, tags: t }, NO_EMBED);
+    const repairs = (await repairTasks()).length;
     const rec = laneRecorder();
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -2017,9 +2021,12 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
       lanes: 2,
     });
     sup.start();
-    await until(() => rec.log.cwds.size === tags.length && sup.state() === TaskState.idle, 10_000);
+    const filed = async () => (await repairTasks()).length - repairs;
+    await until(async () => rec.log.cwds.size === tags.length + (await filed()) && sup.state() === TaskState.idle, 10_000);
     await sup.stop();
-    return rec.log;
+    const repairIds = new Set((await repairTasks()).map(r => String(r.id)));
+    const own = new Map([...rec.log.cwds].filter(([id]) => !repairIds.has(id)));
+    return { maxLive: rec.log.maxLive, cwds: own, repairsFiled: await filed() };
   };
 
   it('two disjoint-tag tasks run at once, each in its own recipe space', async () => {
@@ -2147,7 +2154,7 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
 
   it('failing recipe with lanes 2: the fallback reason reaches onState', async () => {
     const dir = project({ ...PASSING, setup: 'echo boom-setup >&2; exit 3' });
-    await insertTask(db, { title: 'lane task f', summary: 'lf', tags: ['area-a'] }, NO_EMBED);
+    const own = await insertTask(db, { title: 'lane task f', summary: 'lf', tags: ['area-a'] }, NO_EMBED);
     const rec = laneRecorder();
     const details: string[] = [];
     const sup = createTaskSupervisor({
@@ -2158,10 +2165,10 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
       onState: (_s, d) => details.push(d),
     });
     sup.start();
-    await until(() => rec.log.cwds.size === 1 && sup.state() === TaskState.idle, 10_000);
+    await until(() => rec.log.cwds.has(String(own.id)) && sup.state() === TaskState.idle, 10_000);
     await sup.stop();
     rmSync(dir, { recursive: true, force: true });
-    expect([...rec.log.cwds.values()]).toEqual([dir]);
+    expect(rec.log.cwds.get(String(own.id))).toBe(dir);
     expect(details.some(d => /real tree/.test(d) && /setup failed/.test(d))).toBe(true);
   });
 
@@ -2189,6 +2196,7 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     rmSync(dir, { recursive: true, force: true });
     expect(log.maxLive).toBe(1);
     expect([...log.cwds.values()]).toEqual([dir, dir]);
+    expect(log.repairsFiled).toBe(1);
   });
 
   it('copy-only recipe fails self-test: exactly one lane', async () => {
@@ -2201,6 +2209,7 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     rmSync(dir, { recursive: true, force: true });
     expect(log.maxLive).toBe(1);
     expect([...log.cwds.values()]).toEqual([dir, dir]);
+    expect(log.repairsFiled).toBe(1);
   });
 });
 
