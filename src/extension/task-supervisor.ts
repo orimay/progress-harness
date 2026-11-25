@@ -460,6 +460,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     const p = parallelStatus(dir);
     return JSON.stringify([wantedLanes(), p.parallel, p.setupCostAt ?? null, p.impossible ?? null]);
   };
+  /** Parallel switched off in the project's state: flag cleared or an impossible-verdict holds. */
+  const parallelOff = (): boolean => {
+    if (!deps.projectDir) return false;
+    const p = parallelStatus(deps.projectDir);
+    return !p.parallel || p.impossible !== undefined;
+  };
   /** Reads lane capacity (runs the self-test when parallel is on); returns the failure, if any. */
   const readCapacity = (dir: string): string | undefined => {
     const wanted = wantedLanes();
@@ -910,9 +916,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         continue;
       }
       // Parallel switched off mid-run: drain — no new spawn until lanes in flight have landed, then one lane.
-      if (lanes > 1 && deps.projectDir && !parallelStatus(deps.projectDir).parallel) {
+      if (lanes > 1 && parallelOff()) {
         lanes = 1;
-        const why = parallelStatus(deps.projectDir).evidence;
+        const p = parallelStatus(deps.projectDir!);
+        const why = p.impossible ?? p.evidence;
         deps.onState?.(state, `parallel lanes off, one lane in the real tree from now: ${why ?? 'hand-back failed'}`);
       }
       // PARALLEL PROVEN MID-RUN: research or repair recorded a passing self-test — re-read capacity
@@ -1210,7 +1217,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   return {
     /** The board's view of parallel lanes: task lanes running now and the weave lane. */
     parallelView: () => ({
-      lanes,
+      // Off on disk (impossible-verdict, failed hand-back) shows at once, before the next drain.
+      lanes: lanes > 1 && parallelOff() ? 1 : lanes,
       wanted: wantedLanes(),
       ...(lanesWhy !== undefined && { lanesWhy }),
       taskLanes: [...running.entries()].map(([taskId, t]) => ({

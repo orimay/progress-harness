@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RECIPE_PATH } from '../engine/isolation-recipe.ts';
 import { parallelBlocks } from '../engine/parallel-brief.ts';
-import { parallelStatus, recordSetupCost } from '../engine/parallel-guard.ts';
+import { parallelStatus, recordImpossible, recordSetupCost, reportHandBackFailure } from '../engine/parallel-guard.ts';
 import { slow } from '../test-scale.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
@@ -2084,6 +2084,27 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
     expect(after.lanes).toBe(2);
     expect(after.lanesWhy).toBeUndefined();
   });
+
+  for (const [how, off] of [
+    ['impossible-verdict', (d: string) => recordImpossible(d, 'shared global cache')],
+    ['broken hand-back', (d: string) => reportHandBackFailure(d, 'hand-back failed')],
+  ] as const) {
+    it(`parallel switched off by ${how}: board view drops to one lane with no spawn`, async () => {
+      const dir = project(PASSING);
+      writeFileSync(join(dir, '.guide', 'parallel-state.json'), JSON.stringify({ parallel: true, history: [] }));
+      recordSetupCost(dir, 1);
+      const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: laneRecorder().spawn, projectDir: dir, lanes: 2 });
+      sup.start();
+      await until(() => sup.state() === TaskState.idle, 10_000);
+      const before = sup.parallelView().lanes;
+      off(dir);
+      const after = sup.parallelView().lanes;
+      await sup.stop();
+      rmSync(dir, { recursive: true, force: true });
+      expect(before).toBe(2);
+      expect(after).toBe(1);
+    });
+  }
 
   it('lane count changed mid-run: raise and lower take effect without restart', async () => {
     const dir = project(PASSING);

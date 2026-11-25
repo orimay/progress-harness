@@ -327,7 +327,14 @@ export function overlaps(a: LaneTask, b: LaneTask): boolean {
 export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   // A weave that died mid-hand-back (any process, any time) is caught before this batch lands.
   checkDeadWeave(opts.projectDir, opts.fileRepairTask);
-  const { lanes, failure } = laneCapacity(opts.projectDir, opts.wanted);
+  const { lanes, failure, selfTestFailed } = laneCapacity(opts.projectDir, opts.wanted);
+  // Recipe broke since its last pass: every later task would silently lose isolation otherwise.
+  if (selfTestFailed)
+    reportHandBackFailure(
+      opts.projectDir,
+      `recipe self-test failed before a lane started:\n\n${failure}`,
+      opts.fileRepairTask,
+    );
   if (opts.wanted > 1 && lanes <= 1) opts.onFallback?.(failure ?? 'lane capacity is 1');
   const recipe = lanes > 1 ? loadRecipe(opts.projectDir) : undefined;
   const isolated = typeof recipe === 'object' ? recipe : undefined;

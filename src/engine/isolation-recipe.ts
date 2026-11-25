@@ -40,6 +40,8 @@ export interface LaneCapacity {
   setupCostMs?: number;
   /** Why lanes stay at 1. */
   failure?: string;
+  /** The recipe self-test ran and failed: a broken recipe, not a setting. */
+  selfTestFailed?: boolean;
 }
 
 const REQUIRED = ['setup', 'teardown', 'contribute', 'conflict'] as const;
@@ -174,6 +176,7 @@ export function laneCapacity(projectDir: string, wanted: number): LaneCapacity {
     return {
       lanes: 1,
       failure: t.failure,
+      selfTestFailed: true,
       ...(t.setupCostMs !== undefined && { setupCostMs: t.setupCostMs }),
     };
   return { lanes: Math.max(1, wanted), setupCostMs: t.setupCostMs };
