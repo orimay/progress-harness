@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { AuthStatus } from './auth-status.ts';
 import {
   AUTH_CACHE_MS,
@@ -157,5 +160,40 @@ describe('the cache the panel reads through', () => {
     expect(cache.peek('/dirs/work')).toBeUndefined();
     await cache.get('/dirs/work');
     expect(asked).toHaveLength(3);
+  });
+});
+
+/**
+ * A window launched with its own user-data-dir (a scratch window) can carry a CLAUDE_CONFIG_DIR of
+ * its own. Workers drop it and run as the profile's account; the probe must answer for that same
+ * account, or the board calls signed-in profiles signed out while their workers run (2026-11-25).
+ */
+describe('probing under a window launched with a different config dir', () => {
+  const fakeCli = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auth-probe-'));
+    const exe = join(dir, 'claude');
+    // Signed in only where the profile's account lives: the default config, or /acct/work.
+    writeFileSync(
+      exe,
+      '#!/bin/sh\ncase "${CLAUDE_CONFIG_DIR-}" in ""|/acct/work) echo \'{"loggedIn":true}\';; *) echo \'{"loggedIn":false}\';; esac\n',
+    );
+    chmodSync(exe, 0o755);
+    return exe;
+  };
+  const saved = process.env.CLAUDE_CONFIG_DIR;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved;
+  });
+
+  it('a default-account profile is signed in even when the host env points elsewhere', async () => {
+    process.env.CLAUDE_CONFIG_DIR = '/scratch/user-data-dir/claude';
+    expect((await probeAuthStatus(fakeCli(), '')).state).toBe('in');
+  });
+
+  it('a profile with its own dir is asked about that dir, not the host one', async () => {
+    process.env.CLAUDE_CONFIG_DIR = '/scratch/user-data-dir/claude';
+    expect((await probeAuthStatus(fakeCli(), '/acct/work')).state).toBe('in');
+    expect((await probeAuthStatus(fakeCli(), '/acct/gone')).state).toBe('out');
   });
 });

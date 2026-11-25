@@ -84,12 +84,16 @@ export async function probeAuthStatus(
 ): Promise<AuthStatus> {
   const { args, cmd, env } = authStatusCommand(exe, configDir);
   const execFile = opts?.execFileFn ?? nodeExecFile;
+  // The profile decides the account, not the window's own env — the same drop workers and judges
+  // make, or a scratch window's CLAUDE_CONFIG_DIR paints every default-account profile signed out.
+  const probeEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
+  if (!env.CLAUDE_CONFIG_DIR) delete probeEnv.CLAUDE_CONFIG_DIR;
   return new Promise<AuthStatus>(resolve => {
     execFile(
       cmd,
       args,
       {
-        env: { ...process.env, ...env },
+        env: probeEnv,
         timeout: opts?.timeoutMs ?? PROBE_TIMEOUT_MS,
         // A status object is a few hundred bytes; anything past this is not one.
         maxBuffer: 256 * 1024,
