@@ -455,6 +455,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let capKey = '';
   /** Lane count the setting asked for at the last capacity read. */
   let capWanted = 1;
+  /** Lane self-test still running in the background; no worker is dispatched until it settles. */
+  let capPending: Promise<void> | undefined;
   const wantedLanes = (): number => (typeof deps.lanes === 'function' ? deps.lanes() : (deps.lanes ?? 1));
   const parallelKey = (dir: string): string => {
     const p = parallelStatus(dir);
@@ -474,6 +476,22 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     lanes = cap.lanes;
     if (cap.failure === undefined && cap.setupCostMs !== undefined) recordSetupCost(dir, cap.setupCostMs);
     capKey = parallelKey(dir);
+    // Self-test running in the background (it can take minutes): the host stays free, dispatch
+    // waits for it in `drainOnce`, and its verdict is read and shown the moment it settles.
+    if (cap.pending) {
+      const pending = cap.pending.then(() => {
+        if (capPending === pending) capPending = undefined;
+        if (stopped) return;
+        const failure = readCapacity(dir);
+        deps.onState?.(
+          state,
+          failure === undefined
+            ? `parallel lanes on: up to ${lanes} task workers at once`
+            : `parallel lanes unavailable, tasks run in the real tree: ${failure}`,
+        );
+      });
+      capPending = pending;
+    }
     lanesWhy =
       wanted <= 1
         ? 'setting progressHarness.taskLanes is 1'
@@ -894,6 +912,11 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
 
   const drainOnce = async (): Promise<void> => {
     while (!stopped) {
+      // Lane self-test running in the background: lane count is unknown until it settles.
+      if (capPending) {
+        await capPending;
+        continue;
+      }
       // A WORKER A PREVIOUS WINDOW LEFT RUNNING HOLDS ONE LANE until it ends: with one lane that is
       // the whole supervisor; with more, the other lanes fill beside it.
       const adopted = deps.adopted?.();

@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { type IsolationRecipe, RECIPE_PATH, selfTest } from './isolation-recipe.ts';
+import { type IsolationRecipe, RECIPE_PATH, recipeKey, selfTest } from './isolation-recipe.ts';
 
 export const STATE_PATH = join('.guide', 'parallel-state.json');
 
@@ -25,6 +25,8 @@ export interface ParallelState {
   /** Per-space setup cost from the last passing self-test. */
   setupCostMs?: number;
   setupCostAt?: string;
+  /** `recipeKey` of the recipe that passed that self-test; same key = no need to rerun it. */
+  setupCostRecipe?: string;
 }
 
 const recipeText = (dir: string): string => {
@@ -75,9 +77,14 @@ export function parallelStatus(
   return v === undefined ? rest : { ...rest, impossible: v };
 }
 
-/** Records per-space setup cost measured by a passing self-test. */
-export function recordSetupCost(dir: string, ms: number): void {
-  save(dir, { ...load(dir), setupCostMs: ms, setupCostAt: new Date().toISOString() });
+/** Records per-space setup cost measured by a passing self-test; `recipe` = key of the recipe it passed on. */
+export function recordSetupCost(dir: string, ms: number, recipe?: string): void {
+  save(dir, {
+    ...load(dir),
+    setupCostMs: ms,
+    setupCostAt: new Date().toISOString(),
+    ...(recipe !== undefined && { setupCostRecipe: recipe }),
+  });
 }
 
 /** Parallel off; files one repair task (none while one is open). */
@@ -131,6 +138,7 @@ export function tryRepair(
     parallel: true,
     setupCostMs: t.setupCostMs,
     setupCostAt: new Date().toISOString(),
+    setupCostRecipe: recipeKey(recipeText(dir)),
   });
   return { parallel: true, retried: true };
 }
@@ -181,6 +189,6 @@ export function editRecipe(
   const s = load(dir);
   const at = new Date().toISOString();
   s.history.push({ at, reason, recipe });
-  save(dir, { ...s, setupCostMs: t.setupCostMs, setupCostAt: at });
+  save(dir, { ...s, setupCostMs: t.setupCostMs, setupCostAt: at, setupCostRecipe: recipeKey(recipeText(dir)) });
   return { ok: true };
 }

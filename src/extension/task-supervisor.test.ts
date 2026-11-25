@@ -2102,7 +2102,7 @@ describe('task supervisor — parallel lanes in recipe spaces', () => {
       recordSetupCost(dir, 1);
       const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: laneRecorder().spawn, projectDir: dir, lanes: 2 });
       sup.start();
-      await until(() => sup.state() === TaskState.idle, 10_000);
+      await until(() => sup.state() === TaskState.idle && sup.parallelView().lanes === 2, 10_000);
       const before = sup.parallelView().lanes;
       off(dir);
       const after = sup.parallelView().lanes;
