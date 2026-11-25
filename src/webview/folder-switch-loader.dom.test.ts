@@ -107,3 +107,31 @@ it('never shows the folder being left under the clicked tab, then shows the new 
   expect(tasksTab().getAttribute('aria-label')).toMatch(/^Tasks — 2:/);
   expect(readyTile(container)?.getAttribute('aria-label')).toMatch(/^Ready to work: 2 —/);
 });
+
+// msg:kl8izlxf9cf3qn1hjyxc: every folder stays live in the background, so a switch is instant.
+it('switches at once to a folder the host read in the background, showing its latest state', async () => {
+  const { container } = render(App);
+  await host(board('/w/apps', 3));
+  const behind = (payload: BoardSnapshot) =>
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'folderBoard', payload } satisfies HostMessage }));
+  behind(board('/w/client', 1));
+  // A later write in the background folder: the newer read wins.
+  behind(board('/w/client', 2));
+  await new Promise(r => setTimeout(r));
+  // Background reads never paint over the open folder.
+  expect(tasksTab().getAttribute('aria-label')).toMatch(/^Tasks — 3:/);
+
+  await fireEvent.click(screen.getByRole('tab', { name: /^client —/ }));
+  expect(screen.queryByText(/Opening/)).toBeNull();
+  expect(container.querySelector('main')?.hasAttribute('inert')).toBe(false);
+  expect(tasksTab().getAttribute('aria-label')).toMatch(/^Tasks — 2:/);
+});
+
+it('ignores a background read that is not a folder\'s data', async () => {
+  render(App);
+  await host(board('/w/apps', 3));
+  const pending = { ...board('/w/client', 0), connected: false, trackerPending: true };
+  window.dispatchEvent(new MessageEvent('message', { data: { type: 'folderBoard', payload: pending } }));
+  await fireEvent.click(screen.getByRole('tab', { name: /^client —/ }));
+  expect(screen.getByText('Opening client…')).toBeTruthy();
+});

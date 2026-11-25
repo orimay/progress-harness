@@ -963,7 +963,12 @@ export type HostMessage =
    * means, not a producer's and a consumer's.
    */
   | { type: 'patch'; version: number; delta: BoardDelta }
-  | { type: 'snapshot'; payload: BoardSnapshot; version?: number };
+  | { type: 'snapshot'; payload: BoardSnapshot; version?: number }
+  /**
+   * A FOLDER NOT OPEN, read behind: every folder stays live, and the webview keeps this read so a
+   * switch to it paints its latest state at once. Never painted while another folder is open.
+   */
+  | { type: 'folderBoard'; payload: BoardSnapshot };
 
 /**
  * Everything the dashboard needs to render, in one serialisable object. This is the reactive

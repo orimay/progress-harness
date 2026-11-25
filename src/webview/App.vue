@@ -6,7 +6,7 @@
   import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
   import { acceptActivityHistory } from './activity-history';
   import { acceptMedia } from './attachment-media';
-  import { applyFrame, board, folderSnapshot, send } from './board-store';
+  import { applyFrame, board, folderSnapshot, rememberFolder, send } from './board-store';
   import { boardReady, NOT_READ_TITLE, settingsReady } from './boot';
   import { acceptHostMessage, onIntentFailure, onLateSettle } from './bridge';
   import AllTasksTab from './components/AllTasksTab.vue';
@@ -156,6 +156,8 @@
       acceptLiveRuns(ev.data);
       // One task a link opened that the snapshot does not carry (done or archived).
       acceptLinkedTask(ev.data);
+      // A folder not open, read behind, so switching to it paints at once.
+      rememberFolder(ev.data);
       // Both board frames go through one door: a whole snapshot, or a patch on top of the last one
       // (see `applyFrame` — a patch that cannot be trusted asks for a whole board instead of being
       // folded, and the board stays as it was until that arrives).

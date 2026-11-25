@@ -52,6 +52,11 @@ export function folderSnapshot(root: string): BoardSnapshot | undefined {
   return byRoot.value.get(root);
 }
 
+/** A background folder's read (`folderBoard`): kept for an instant switch, never painted. */
+export function rememberFolder(frame: HostMessage): void {
+  if (frame.type === 'folderBoard') remember(frame.payload);
+}
+
 export function applySnapshot(snapshot: BoardSnapshot): void {
   server.value = snapshot;
   remember(snapshot);

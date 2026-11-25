@@ -6465,7 +6465,7 @@ const { push: queueSnapshotPush } = createSnapshotPusher(async ({ queuedMs }) =>
       void preloadFolders(
         tabs().list().map(t => t.root),
         projectRootDir(),
-        root => timedRead(root, 0, () => buildSnapshot(openSession(context, root)), 'preload'),
+        root => timedRead(root, 0, () => buildSnapshot(openSession(context, root)), 'preload').then(postFolderBoard),
       );
     }
     // NOT awaited: a stale roster sends the CLIs a probe that can take seconds, and every board
@@ -6585,7 +6585,7 @@ function scheduleLivePush(s: FolderSession): void {
     if (!isActive(s)) void refreshTabQuestions(s);
     void onFolderWrite(isActive(s), {
       paint: () => queueSnapshotPush(),
-      readBehind: () => timedRead(s.root, 0, () => buildSnapshot(s), 'background'),
+      readBehind: () => timedRead(s.root, 0, () => buildSnapshot(s), 'background').then(postFolderBoard),
     });
   }, LIVE_PUSH_DEBOUNCE_MS);
 }
@@ -6695,6 +6695,16 @@ function senderFor(webview: vscode.Webview): FrameSender {
  * before acking, so whatever frame this posted (including none, when the intent changed nothing
  * the board paints) is already queued ahead of the ack.
  */
+/**
+ * A folder not open, read behind, handed to both boards so a switch to it paints its latest state
+ * at once (msg:kl8izlxf9cf3qn1hjyxc). Outside the versioned frame stream: it is never painted.
+ */
+function postFolderBoard(snapshot: BoardSnapshot): void {
+  const frame: HostMessage = { type: 'folderBoard', payload: snapshot };
+  post(panel?.webview, frame);
+  post(boardView?.webview, frame);
+}
+
 function postBoard(webview: undefined | vscode.Webview, snapshot: BoardSnapshot): void {
   if (!webview) return;
   const frame = senderFor(webview).next(snapshot);
