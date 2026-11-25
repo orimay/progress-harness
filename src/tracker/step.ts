@@ -333,6 +333,7 @@ import {
   fixCommitsIn,
   fixPredates,
   READ_EXCEPTIONS,
+  readsForeignLog,
   readsWrittenFile,
   unprovableAcs,
   workerWrittenFiles,
@@ -8500,6 +8501,21 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   useRecipes(await loadRecipes(db, stepProjectRoot(), projectFingerprint(stepProjectRoot())));
   let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
   if (task.state === 'validating') {
+    // Audit issue 4: a validator approved on `grep -q` of the worker's own run log in a temp dir.
+    // A log it reads is proof only when its own check wrote it — the re-run.
+    const foreign = [...verified.values()]
+      .filter(v => !confirmedBy.has(v.ac) && !trackerSeen.has(v.ac))
+      .flatMap(v => {
+        const p = readsForeignLog(v.checked ?? '', state.check ?? '', stepProjectRoot());
+        return p === undefined ? [] : [`AC ${v.ac} reads ${p}`];
+      });
+    if (foreign.length > 0)
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: ${foreign.join('; ')} — a log this check did not write. Someone else's run log is never your proof.`,
+        'Re-run the command yourself, writing its output in the same "check" (`<cmd> > /tmp/<name>.log 2>&1 && grep -q \'<line>\' /tmp/<name>.log`), or prove it with the run itself. Cannot re-run? reject.',
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
     const unproven = [...verified.values()].filter(
       v =>
         !confirmedBy.has(v.ac) &&

@@ -202,3 +202,35 @@ export function readsWrittenFile(checked: string, written: Set<string>): string 
     }
   return undefined;
 }
+
+/** Paths `cmd` writes: redirect targets (`>`, `>>`, `&>`) and `tee` operands. */
+function writtenBy(cmd: string): Set<string> {
+  const out = new Set<string>();
+  const strip = (p: string): string => p.replace(/^['"]|['"]$/g, '').replace(/^\.\//, '');
+  for (const m of cmd.matchAll(/(?:^|[^<>&\d])\d*&?>>?\s*([^\s;&|<>()]+)/g)) out.add(strip(m[1]!));
+  for (const m of cmd.matchAll(/\btee\s+((?:-\S+\s+)*)([^\s;&|<>()]+)/g)) out.add(strip(m[2]!));
+  return out;
+}
+
+/**
+ * Audit issue 4 (task 94jit58d): a validator approved a 201-check pass on `grep -q` of a run log the
+ * WORKER left in a temp dir. Such a log is outside version control, so `workerWrittenFiles` never
+ * sees it. A validator's read of a file outside the project (a temp-dir run log) is its proof only when its own check wrote that file first: the
+ * re-run. Returns the path read that this check did not write, or undefined.
+ */
+export function readsForeignLog(checked: string, check: string, root: string): string | undefined {
+  const own = writtenBy(check);
+  for (const branch of parseBranches(checked)) {
+    const words = branch.filter(w => w !== '!');
+    const cmd = words[0]?.split('/').pop();
+    if (cmd === undefined || cmd === 'cd' || !INSPECTION.has(cmd)) continue;
+    for (const t of words.slice(1)) {
+      if (t.startsWith('-') || !/[/.]/.test(t)) continue;
+      const p = t.replace(/^\.\//, '');
+      if (own.has(p)) continue;
+      const outside = p.startsWith('/') && !p.startsWith(root.replace(/\/?$/, '/'));
+      if (outside) return p;
+    }
+  }
+  return undefined;
+}
