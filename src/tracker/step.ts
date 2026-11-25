@@ -15581,6 +15581,9 @@ async function runLaneRules(db: Surreal, state: StepState): Promise<number> {
       FIX_RULE_LINE,
     ])
       console.log(line);
+  console.log(
+    'HARNESS DEFECTS — bug in tracker or harness itself (not this project\'s code) goes to harness tracker, never this one: {"page":"capture","tracker":"harness",...}.',
+  );
   if (lane !== 'task') return 0;
   const start = (await listMomentEntries(db, 'start', 'task')).filter(isSubjectFree);
   if (start.length > 0)

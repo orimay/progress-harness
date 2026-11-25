@@ -130,3 +130,16 @@ describe('start page under GUIDE_LANE_RULES', () => {
     for (const text of [ALL_WORK, VALIDATE_LANE, SUBJECT_RULE]) expect(out).toContain(text);
   });
 });
+
+describe('lane-rules names the harness tracker', () => {
+  it('every lane, even with no rule filed, is told how to file a harness defect', async () => {
+    for (const role of ['task', 'validate']) {
+      const { code, out } = await step({ page: 'lane-rules', role });
+      expect(code).toBe(0);
+      expect(out).toContain('"tracker":"harness"');
+      expect(out).toContain('"page":"capture"');
+    }
+    ({ db } = await createMemDb());
+    expect((await step({ page: 'lane-rules', role: 'validate' })).out).toContain('"tracker":"harness"');
+  });
+});

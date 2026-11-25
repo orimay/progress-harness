@@ -209,7 +209,7 @@ async function readLaneRules(root: string, role: 'task' | 'validate'): Promise<s
       root,
       timeoutMs: 30_000,
     });
-    const at = out.search(/^(STANDING CONTEXT|USER RULES|CHECKS)/m);
+    const at = out.search(/^(STANDING CONTEXT|HARNESS DEFECTS|USER RULES|CHECKS)/m);
     return at === -1 ? '' : out.slice(at).trim();
   } catch {
     return '';
